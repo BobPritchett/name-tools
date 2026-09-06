@@ -30,6 +30,8 @@ export interface PronounSet {
   reflexive: string;
   /** Optional notes about usage */
   notes?: string;
+  /** Multiple accepted sets, in input order. Grammatical fields use the first set. */
+  acceptedSets?: PronounSet[];
 }
 
 /**

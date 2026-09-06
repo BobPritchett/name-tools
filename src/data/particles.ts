@@ -60,6 +60,8 @@ export const MULTI_WORD_PARTICLES = [
  * Check if a string is a known surname particle
  */
 export function isParticle(str: string): boolean {
+  // Initials retain their punctuation and case; E., I., T. are not particles.
+  if (/^\p{L}\.$/u.test(str) || /^\p{Lu}$/u.test(str)) return false;
   return isInList(PARTICLES, str);
 }
 

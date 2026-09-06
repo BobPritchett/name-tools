@@ -101,6 +101,9 @@ Each entity type has specific fields. All types include a `meta` property with p
 | `family`    | `string?`  | Family/last name                           |
 | `suffix`    | `string?`  | Suffix (Jr., PhD, etc.)                    |
 | `nickname`  | `string?`  | Nickname                                   |
+| `fullGiven` | `string?` | Explicit expanded given name from a name-like annotation |
+| `pronouns` | `PronounSet?` | Explicit pronouns from a parenthetical or bracketed annotation |
+| `annotations` | `string[]?` | Other notes, retained separately from name parts |
 | `particles` | `string[]?`| Surname particles (von, de, etc.)          |
 | `reversed`  | `boolean?` | Whether name was in reversed format        |
 | `meta`      | `ParseMeta`| Parsing metadata                           |
@@ -188,6 +191,9 @@ Parse and classify a name string into a typed entity.
 | `options.locale`   | `string` | Locale hint (default: `'en'`)                |
 | `options.strictKind` | `'person'` | If set, reject non-person entities        |
 | `options.givenNameEvidence` | `GivenNameEvidenceProvider` | Optional first-name evidence hook |
+| `options.inputOrder` | `'auto' \| 'given-family' \| 'family-given'` | Order for unpunctuated individual names; default `'auto'` |
+| `options.personParts` | `{ given?: string; additionalGiven?: string; family?: string }` | Authoritative core parts; replaces inferred given/middle/family fields |
+| `options.validation` | `'none' \| 'warn' \| 'reject'` | Optional check for name text without Unicode letters; default `'none'` |
 
 **Returns:** `ParsedNameEntity` - One of `PersonName`, `OrganizationName`, `FamilyName`, `CompoundName`, `UnknownName`, or `RejectedName`
 
@@ -211,6 +217,29 @@ const couple = parseName("John and Mary Smith");
 const reversed = parseName("Smith, John, Jr.");
 // { kind: 'person', given: 'John', family: 'Smith', suffix: 'Jr.', reversed: true, meta: {...} }
 ```
+
+##### Explicit name parts, input order, and validation
+
+Use explicit parts when a compound given name or surname cannot be inferred reliably. At least one non-empty `given` or `family` is required; unspecified core fields are cleared. This option instructs the classifier to interpret the input as a person. Honorifics, suffixes, and annotations remain available.
+
+```javascript
+const person = parseName('Dr. María del Carmen García López', {
+  personParts: { given: 'María del Carmen', family: 'García López' },
+});
+formatName(person, { preset: 'firstOnly' }); // 'María del Carmen'
+
+parseName('王 小明', { inputOrder: 'family-given' });
+// given: '小明', family: '王'
+
+parseName('12345', { validation: 'warn' });
+// kind: 'person', meta.warningCodes: ['INVALID_NAME']
+parseName('!!!', { validation: 'reject' });
+// kind: 'rejected', rejectedAs: 'person'
+```
+
+For unpunctuated family-first input, the first token is the family name and the remaining tokens are given/additional-given names. Use `personParts` for more complex boundaries. Explicit comma order still takes precedence. `inputOrder` applies to individual person names; organization, family, and compound detection retain their existing behavior.
+
+Validation checks only that the core name contains a Unicode letter. It accepts uncased scripts and unusual names; it does not verify identity or prescribe a name alphabet. `strictKind` remains a separate entity-kind check. Name normalization uses NFC, preserving the exact original spelling in `meta.raw`.
 
 ##### Optional Given-Name Evidence
 
@@ -292,6 +321,11 @@ Parse email recipient lists (To/CC lines) into individual recipients.
 - Newline separator
 - Email formats: `Name <email>`, `email (Name)`, bare emails
 - Reversed names: `Smith, John` won't split on the comma
+- Straight and smart display-name quotes, including commas inside quotes
+- Complete mailbox addresses with apostrophes, plus tags, quoted local parts, and Unicode letters
+- `mailto` addresses: query parameters are excluded and percent-encoded address characters are decoded
+
+Malformed quotes or brackets return one review record containing the entire original input in `raw`, no extracted email, and `meta.warningCodes: ['MALFORMED_RECIPIENT']`. `warningDetails` identifies delimiter offsets in the original input. This avoids returning a partial list that silently loses addresses. Unsupported or malformed mailbox syntax returns `INVALID_EMAIL` on the affected recipient and preserves its raw text. A mailbox is never extracted from a substring of an invalid address. As before, extracted email addresses are lowercased; `addressRaw` preserves the source address.
 
 ```javascript
 const recipients = parseNameList(
@@ -441,6 +475,18 @@ formatName(
 
 Format a name (or array of names) according to a preset or custom options.
 
+String inputs retain the legacy compact-display policy for ambiguous middle names;
+passing a `PersonName` from `parseName()` preserves tokens flagged as potentially
+part of the surname. Both paths normalize the display name and share annotation
+and affix extraction. Use a parsed entity when you need to retain ambiguity or
+apply optional given-name evidence.
+
+With `output: 'html'`, the complete rendered text is escaped, including affix
+tokens, family particles, and custom conjunctions. `noBreak: 'all'` applies to
+every space, including internal surname spaces and list separators, with any
+typography setting. Couple compression preserves individual suffixes and falls
+back to complete names when sharing would lose information.
+
 **Parameters:**
 
 | Parameter | Type | Description |
@@ -518,6 +564,25 @@ formatName("Vincent van Gogh", {
 ```
 
 The `library` preset remains a compatibility preset for alphabetical output with full-given annotations. For deliberate catalog-style filing, use `indexName` with `particleFiling: "ignoreLeading"`.
+
+### Annotations and pronouns
+
+Name-like annotations such as `(Thomas Alva)` populate `fullGiven`. Recognized pronouns populate `pronouns`, and other notes such as `(billing)` or `(HR/IT)` populate `annotations`. Formatting an expanded name never substitutes a pronoun or note for the given name.
+
+```javascript
+const person = parseName('Alex Smith (she/they)');
+formatName(person, { preset: 'expandedFull' }); // 'Alex Smith'
+const pronouns = getPronouns(person);
+pronouns.acceptedSets.map(set => set.id); // ['she', 'they']
+fillPronounTemplate('{{subject}} signed {{possDet}} name.', pronouns);
+// 'she signed her name.'
+```
+
+Mixed shorthand (`she/they`, `he/she`) and multiple complete pairs (`she/her/they/them`) retain each accepted set in input order. The ordinary grammatical fields use the first listed set; consumers can select another entry from `acceptedSets` explicitly. Mixed sets produce an unknown gender hint.
+
+`getPronouns` prioritizes an `explicitPronouns` option, then pronouns parsed from the name, then an optional gender lookup, then the default. `getPronounsForEntity` also respects parsed pronouns. Automatic extraction accepts known aliases, supported mixed sets, and fully specified custom sets ending in a reflexive form. Arbitrary short custom specs remain available through an explicit `getPronounSet('foo/bar')` call, so department labels are not automatically treated as pronouns.
+
+Compound names support more than two people and protect connectors within quoted nicknames or annotations. Each member's suffix is retained when requested. The `formalShort` preset falls back to the given name for mononyms such as `Prince`.
 
 ### Data Sets & Utilities
 

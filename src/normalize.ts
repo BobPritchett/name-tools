@@ -13,14 +13,14 @@
 export function normalizeInput(raw: string): string {
   if (!raw) return '';
 
-  let s = raw.trim();
+  let s = raw.normalize('NFC').trim();
 
   // Collapse whitespace
   s = s.replace(/\s+/g, ' ');
 
   // Normalize fancy quotes to standard
-  s = s.replace(/[""]/g, '"');
-  s = s.replace(/['']/g, "'");
+  s = s.replace(/[\u201c\u201d]/g, '"');
+  s = s.replace(/[\u2018\u2019\u02bc]/g, "'");
 
   // Normalize connector spacing (& and +)
   s = s.replace(/\s*&\s*/g, ' & ');
@@ -30,6 +30,16 @@ export function normalizeInput(raw: string): string {
   s = s.replace(/[,\s]+$/g, '');
 
   return s;
+}
+
+/** Match paired nickname quotes, excluding apostrophes inside name tokens. */
+export function extractQuotedNickname(text: string): { main: string; nickname?: string } {
+  const match = text.match(/(?:^|\s)(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')(?=$|[\s,])/u);
+  if (!match) return { main: text };
+  return {
+    main: text.replace(match[0], ' ').replace(/\s+/g, ' ').trim(),
+    nickname: (match[1] ?? match[2]).replace(/\\(.)/g, '$1').trim() || undefined,
+  };
 }
 
 /**
@@ -50,7 +60,7 @@ export function isNameLikeToken(token: string): boolean {
   if (/^([A-Z]\.?)+$/.test(token)) return true;
   // Name token starting with uppercase, allowing internal capitals (DeBartolo, MacDonald)
   // and hyphens/apostrophes (O'Brien, Smith-Jones)
-  return /^\p{Lu}[\p{L}\p{M}]*(?:['-][\p{L}\p{M}]+)*$/u.test(token);
+  return /^[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}]*(?:['-][\p{L}\p{M}]+)*$/u.test(token);
 }
 
 /**

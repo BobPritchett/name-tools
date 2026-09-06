@@ -1,188 +1,74 @@
-/**
- * Email address extraction from recipient strings
- */
-
+/** Email extraction uses complete mailbox candidates, never substring matches. */
 export interface ExtractedEmail {
-  /** The display name portion */
   displayName: string;
-  /** The email address (normalized) */
   email: string;
-  /** The raw email/address string before normalization */
   addressRaw: string;
 }
 
-/**
- * Email regex pattern
- */
-const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
+const MAILBOX_RE = /^(?:[\p{L}\p{M}\p{N}!#$%&'*+/=?^_\x60{|}~-]+(?:\.[\p{L}\p{M}\p{N}!#$%&'*+/=?^_\x60{|}~-]+)*|"(?:[^"\\\r\n]|\\[^\r\n])+")@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])$/u;
+const CANDIDATE_RE = /"(?:[^"\\\r\n]|\\[^\r\n])+"@[^\s<>()[\]]+|[^\s<>()[\]]+@[^\s<>()[\]]+/g;
 
-/**
- * Angle bracket pattern: "Name <email@example.com>"
- */
-const ANGLE_BRACKET_RE = /^(.*?)\s*<([^>]+)>\s*$/;
-
-/**
- * Parenthetical email: "email@example.com (Name)"
- */
-const PAREN_EMAIL_RE = /^([^(]+)\s*\(([^)]+)\)\s*$/;
-
-/**
- * Mailto pattern: "[mailto:email@example.com]"
- */
-const MAILTO_RE = /\[mailto:([^\]]+)\]/i;
-
-/**
- * SMTP pattern: "<SMTP:email@example.com>"
- */
-const SMTP_RE = /<SMTP:([^>]+)>/i;
-
-/**
- * Exchange X.500 pattern (simplified)
- */
-const X500_RE = /\/O=[^/]+\/.*\/CN=([^/\s]+)/i;
-
-/**
- * Normalize an email address
- */
-function normalizeEmail(email: string): string {
-  return email
-    .toLowerCase()
-    .replace(/^mailto:/i, '')
-    .replace(/^smtp:/i, '')
-    .trim();
+function isMailbox(address: string): boolean {
+  if (!MAILBOX_RE.test(address)) return false;
+  const domain = address.slice(address.lastIndexOf('@') + 1);
+  return domain.length <= 253 && domain.split('.').every(label => label.length <= 63);
 }
 
-/**
- * Extract email and display name from a recipient string
- *
- * Supported formats:
- * - "John Doe <john@example.com>"
- * - '"Doe, John" <john@example.com>'
- * - "john@example.com (John Doe)"
- * - "John Doe [mailto:john@example.com]"
- * - "<SMTP:john@example.com>"
- * - "john@example.com"
- */
+function unquoteDisplay(display: string): string {
+  const result = display.trim();
+  const pairs: Record<string, string> = { '"': '"', "'": "'", '\u201c': '\u201d', '\u2018': '\u2019' };
+  if (result.length >= 2 && pairs[result[0]] === result[result.length - 1]) {
+    return result.slice(1, -1).replace(/\\(.)/g, '$1').trim();
+  }
+  return result;
+}
+
+function mailboxFromRaw(raw: string): string | null {
+  let address = raw.trim();
+  if (/^mailto:/i.test(address)) {
+    try {
+      address = decodeURIComponent(address.slice(7).split('?')[0]);
+    } catch { return null; }
+  } else {
+    address = address.replace(/^smtp:/i, '');
+  }
+  return isMailbox(address) ? address : null;
+}
+
+function fromAddress(display: string, raw: string): ExtractedEmail | null {
+  const address = mailboxFromRaw(raw);
+  const displayName = unquoteDisplay(display);
+  if (!address || displayName === display.trim() && hasEmail(display)) return null;
+  return { displayName, email: address.toLowerCase(), addressRaw: raw };
+}
+
 export function extractEmail(text: string): ExtractedEmail | null {
   const trimmed = text.trim();
+  if (!trimmed) return null;
 
-  if (!trimmed) {
-    return null;
+  const angle = trimmed.match(/^([^<>]*?)\s*<([^<>]+)>\s*$/);
+  if (angle) return fromAddress(angle[1], angle[2].trim());
+  // A malformed explicit address must not fall back to a partial bare match.
+  if (/[<>]/.test(trimmed)) return null;
+
+  const mailto = trimmed.match(/^(.*?)\s*\[(mailto:[^\]]+)\]\s*$/i);
+  if (mailto) {
+    const result = fromAddress(mailto[1], mailto[2]);
+    return result ? { ...result, addressRaw: '[' + mailto[2] + ']' } : null;
   }
+  if (/^mailto:/i.test(trimmed)) return fromAddress('', trimmed);
 
-  // 1. Try angle bracket format: "Name <email>"
-  const angleMatch = trimmed.match(ANGLE_BRACKET_RE);
-  if (angleMatch) {
-    const display = angleMatch[1].trim();
-    const bracket = angleMatch[2].trim();
+  const paren = trimmed.match(/^([^(]+)\s*\(([^)]+)\)\s*$/);
+  if (paren && paren[1].includes('@')) return fromAddress(paren[2], paren[1].trim());
 
-    // Check if bracket content is email or SMTP
-    if (EMAIL_RE.test(bracket)) {
-      return {
-        displayName: unquoteDisplay(display),
-        email: normalizeEmail(bracket),
-        addressRaw: bracket,
-      };
-    }
-
-    // Check for SMTP: prefix
-    const smtpMatch = bracket.match(/^SMTP:(.+)$/i);
-    if (smtpMatch) {
-      return {
-        displayName: unquoteDisplay(display),
-        email: normalizeEmail(smtpMatch[1]),
-        addressRaw: bracket,
-      };
-    }
-
-    // Bracket might contain X.500 path
-    const x500Match = bracket.match(X500_RE);
-    if (x500Match) {
-      return {
-        displayName: unquoteDisplay(display),
-        email: normalizeEmail(x500Match[1]),
-        addressRaw: bracket,
-      };
-    }
-  }
-
-  // 2. Try mailto pattern: "[mailto:email]"
-  const mailtoMatch = trimmed.match(MAILTO_RE);
-  if (mailtoMatch) {
-    const email = normalizeEmail(mailtoMatch[1]);
-    const display = trimmed.replace(MAILTO_RE, '').trim();
-    return {
-      displayName: unquoteDisplay(display),
-      email,
-      addressRaw: mailtoMatch[0],
-    };
-  }
-
-  // 3. Try SMTP pattern: "<SMTP:email>"
-  const smtpMatch = trimmed.match(SMTP_RE);
-  if (smtpMatch) {
-    const email = normalizeEmail(smtpMatch[1]);
-    const display = trimmed.replace(SMTP_RE, '').trim();
-    return {
-      displayName: unquoteDisplay(display),
-      email,
-      addressRaw: smtpMatch[0],
-    };
-  }
-
-  // 4. Try parenthetical format: "email (Name)"
-  const parenMatch = trimmed.match(PAREN_EMAIL_RE);
-  if (parenMatch) {
-    const beforeParen = parenMatch[1].trim();
-    const inParen = parenMatch[2].trim();
-
-    if (EMAIL_RE.test(beforeParen)) {
-      return {
-        displayName: inParen,
-        email: normalizeEmail(beforeParen),
-        addressRaw: beforeParen,
-      };
-    }
-  }
-
-  // 5. Try bare email
-  const bareEmailMatch = trimmed.match(EMAIL_RE);
-  if (bareEmailMatch) {
-    const email = normalizeEmail(bareEmailMatch[0]);
-    const display = trimmed.replace(EMAIL_RE, '').trim();
-    return {
-      displayName: display,
-      email,
-      addressRaw: bareEmailMatch[0],
-    };
-  }
-
-  // 6. No email found
-  return null;
+  const candidates = [...trimmed.matchAll(CANDIDATE_RE)];
+  if (candidates.length !== 1) return null;
+  const candidate = candidates[0];
+  const display = (trimmed.slice(0, candidate.index) + trimmed.slice(candidate.index! + candidate[0].length)).trim();
+  if (display.includes('@')) return null;
+  return fromAddress(display, candidate[0]);
 }
 
-/**
- * Remove surrounding quotes from display name
- */
-function unquoteDisplay(display: string): string {
-  let result = display.trim();
-
-  // Remove surrounding double quotes
-  if (result.startsWith('"') && result.endsWith('"')) {
-    result = result.slice(1, -1);
-  }
-
-  // Remove surrounding single quotes
-  if (result.startsWith("'") && result.endsWith("'")) {
-    result = result.slice(1, -1);
-  }
-
-  return result.trim();
-}
-
-/**
- * Check if a string contains an email address
- */
 export function hasEmail(text: string): boolean {
-  return EMAIL_RE.test(text);
+  return [...text.matchAll(CANDIDATE_RE)].some(match => mailboxFromRaw(match[0].replace(/[,;]$/, '')) !== null);
 }

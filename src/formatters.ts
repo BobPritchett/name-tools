@@ -19,7 +19,6 @@ type ResolvedOptions = Required<
   Pick<
     NameFormatOptions,
     | 'preset'
-    | 'output'
     | 'typography'
     | 'noBreak'
     | 'join'
@@ -56,10 +55,9 @@ type RenderedPersonParts = {
   fullText: string;
 };
 
-const DEFAULTS: Required<Pick<NameFormatOptions, 'preset' | 'output' | 'typography' | 'noBreak' | 'join' | 'conjunction' | 'oxfordComma' | 'shareLastName' | 'sharePrefix' | 'shareSuffix' | 'particleFiling'>> =
+const DEFAULTS: Required<Pick<NameFormatOptions, 'preset' | 'typography' | 'noBreak' | 'join' | 'conjunction' | 'oxfordComma' | 'shareLastName' | 'sharePrefix' | 'shareSuffix' | 'particleFiling'>> =
   {
     preset: 'display',
-    output: 'text',
     typography: 'plain',
     noBreak: 'none',
     join: 'none',
@@ -97,10 +95,8 @@ function normalizeTrim(value: string): string {
   return value.trim();
 }
 
-function getSpaceTokens(output: ResolvedOptions['output']): SpaceToken {
-  return output === 'html'
-    ? { SP: ' ', NBSP: '&nbsp;', NNBSP: '&#8239;' }
-    : { SP: ' ', NBSP: '\u00A0', NNBSP: '\u202F' };
+function getSpaceTokens(): SpaceToken {
+  return { SP: ' ', NBSP: '\u00A0', NNBSP: '\u202F' };
 }
 
 /**
@@ -116,34 +112,11 @@ function escapeForHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/** Escape a name part if output mode is html, pass through otherwise */
-function sanitizePart(value: string | undefined, output: ResolvedOptions['output']): string | undefined {
-  if (!value) return value;
-  return output === 'html' ? escapeForHtml(value) : value;
-}
-
-/** Escape all string fields of a ParsedName for HTML output */
-function sanitizeParsedName(parsed: ParsedName): ParsedName {
-  const e = escapeForHtml;
-  return {
-    ...parsed,
-    prefix: parsed.prefix ? e(parsed.prefix) : undefined,
-    first: parsed.first ? e(parsed.first) : undefined,
-    fullGiven: parsed.fullGiven ? e(parsed.fullGiven) : undefined,
-    middle: parsed.middle ? e(parsed.middle) : undefined,
-    last: parsed.last ? e(parsed.last) : undefined,
-    suffix: parsed.suffix ? e(parsed.suffix) : undefined,
-    nickname: parsed.nickname ? e(parsed.nickname) : undefined,
-    preferredGiven: parsed.preferredGiven ? e(parsed.preferredGiven) : undefined,
-  };
-}
-
 function resolveOptions(options?: NameFormatOptions): ResolvedOptions {
   const preset = options?.preset ?? DEFAULTS.preset;
   const base = PRESET_DEFAULTS[preset];
   return {
     preset,
-    output: options?.output ?? DEFAULTS.output,
     typography: options?.typography ?? DEFAULTS.typography,
     noBreak: options?.noBreak ?? DEFAULTS.noBreak,
     join: options?.join ?? DEFAULTS.join,
@@ -273,7 +246,7 @@ function renderAffixTokens(tokens: ParsedName['suffixTokens'], ctx: 'suffix', o:
 function renderAffixTokens(tokens: any, ctx: 'prefix' | 'suffix', o: ResolvedOptions): string | undefined {
   if (!tokens || tokens.length === 0) return undefined;
 
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
   const form = ctx === 'prefix' ? o.prefixForm : o.suffixForm;
 
   const rendered = tokens.map((t: any) => {
@@ -315,7 +288,7 @@ function boundarySpace(boundary: Boundary, o: ResolvedOptions, t: SpaceToken): s
   const noBreak = o.noBreak;
   const typography = o.typography;
 
-  if (noBreak === 'none' || typography === 'plain') {
+  if (noBreak === 'none' || typography === 'plain' && noBreak !== 'all') {
     // In plain/none mode, everything is breakable (except "all")
     return t.SP;
   }
@@ -388,7 +361,8 @@ function renderGivenPlusMiddle(
   // If the preferred given name resolved to the fullGiven property, we usually want to skip the middle name
   // to avoid things like "Thomas Alva A. Edison". But only do this if we actually *used* fullGiven.
   // We check if we asked for fullGiven, fullGiven exists, and we actually used it.
-  if (o.prefer === 'fullGiven' && parsed.fullGiven && given === normalizeTrim(parsed.fullGiven)) {
+  const usesFullGiven = o.prefer === 'fullGiven' && parsed.fullGiven && given === normalizeTrim(parsed.fullGiven);
+  if (usesFullGiven) {
     effectiveMiddleMode = 'none';
   }
 
@@ -400,7 +374,7 @@ function renderGivenPlusMiddle(
     }
   }
 
-  const middleText = renderMiddle(parsed, effectiveMiddleMode, o, t);
+  const middleText = usesFullGiven ? undefined : renderMiddle(parsed, effectiveMiddleMode, o, t);
   let givenLikeText = given;
   let finalGivenToken = given;
 
@@ -424,22 +398,20 @@ function renderGivenPlusMiddle(
 }
 
 function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonParts {
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
 
-  // Sanitize parsed name parts for HTML output before rendering
-  const safeParsed = o.output === 'html' ? sanitizeParsedName(parsed) : parsed;
+  const prefixText = resolvePrefix(parsed, o.prefix, o);
+  let lastText = resolveLast(parsed);
+  const suffixText = resolveSuffix(parsed, o.suffix, o);
 
-  const prefixText = resolvePrefix(safeParsed, o.prefix, o);
-  let lastText = resolveLast(safeParsed);
-  const suffixText = resolveSuffix(safeParsed, o.suffix, o);
-
-  let { givenLikeText } = renderGivenPlusMiddle(safeParsed, o, t);
+  let { givenLikeText } = renderGivenPlusMiddle(parsed, o, t);
 
   // Preset formalShort: prefix + last (omit given/middle)
   if (o.preset === 'formalShort') {
     const pieces: string[] = [];
     if (prefixText) pieces.push(prefixText);
     if (lastText) pieces.push(lastText);
+    else if (parsed.first || parsed.nickname) pieces.push(parsed.first || parsed.nickname!);
 
     let base = '';
     if (pieces.length === 0) base = '';
@@ -456,7 +428,7 @@ function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonPar
 
   // Preset firstOnly / preferredFirst
   if (o.preset === 'firstOnly' || o.preset === 'preferredFirst') {
-    const onlyGiven = resolveGiven(safeParsed, o.prefer);
+    const onlyGiven = resolveGiven(parsed, o.prefer);
     const normalizedOnlyGiven = onlyGiven ? normalizeTrim(onlyGiven) : undefined;
     const effectivePrefix = prefixText;
     if (!normalizedOnlyGiven) {
@@ -472,11 +444,11 @@ function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonPar
 
   // Build based on order
   if (o.order === 'family-given') {
-    if (o.particleFiling === 'ignoreLeading' && safeParsed.familyParticle && safeParsed.familyParts && safeParsed.familyParts.length > 0) {
-      lastText = safeParsed.familyParts.join(' ');
+    if (o.particleFiling === 'ignoreLeading' && parsed.familyParticle && parsed.familyParts && parsed.familyParts.length > 0) {
+      lastText = parsed.familyParts.join(' ');
       givenLikeText = givenLikeText
-        ? `${givenLikeText}${boundarySpace('space', o, t)}${safeParsed.familyParticle}`
-        : safeParsed.familyParticle;
+        ? `${givenLikeText}${boundarySpace('space', o, t)}${parsed.familyParticle}`
+        : parsed.familyParticle;
     }
 
     // "Last, Given Middle, Suffix" (suffix optional)
@@ -582,7 +554,7 @@ function shouldShare(mode: ResolvedOptions['shareLastName' | 'sharePrefix' | 'sh
 }
 
 function joinCouple(a: RenderedPersonParts, b: RenderedPersonParts, o: ResolvedOptions): string {
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
   const aLastKey = normalizeCompareKey(a.lastText);
   const bLastKey = normalizeCompareKey(b.lastText);
   const aPrefixKey = normalizeCompareKey(a.prefixText);
@@ -594,13 +566,16 @@ function joinCouple(a: RenderedPersonParts, b: RenderedPersonParts, o: ResolvedO
   const sameSuffix = aSuffixKey != null && aSuffixKey === bSuffixKey;
 
   // Only apply couple compression patterns for given-family order.
-  if (o.order !== 'given-family') {
+  if (o.order !== 'given-family' || o.preset === 'firstOnly' || o.preset === 'preferredFirst') {
     return `${a.fullText} ${o.conjunction} ${b.fullText}`;
   }
 
   const shareLast = shouldShare(o.shareLastName, sameLast);
   const sharePrefix = shouldShare(o.sharePrefix, samePrefix);
   const shareSuffix = shouldShare(o.shareSuffix, sameSuffix);
+  if ((a.suffixText || b.suffixText) && !shareSuffix) {
+    return `${a.fullText} ${o.conjunction} ${b.fullText}`;
+  }
 
   // Pattern A — shared last, prefixes omitted
   if (shareLast && !a.prefixText && !b.prefixText && a.givenText && b.givenText && a.lastText) {
@@ -667,13 +642,12 @@ function personEntityToLegacy(entity: PersonNameEntity): ParsedName {
  * Format an organization name based on preset
  */
 function formatOrganization(org: OrganizationName, o: ResolvedOptions): string {
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
 
   // Get the full name from meta.raw or construct from parts
-  const s = (v: string | undefined) => sanitizePart(v, o.output);
-  const fullName = s(org.meta.raw.trim()) || '';
-  const baseName = s(org.baseName) || '';
-  const legalSuffix = s(org.legalSuffixRaw);
+  const fullName = org.meta.raw.trim();
+  const baseName = org.baseName;
+  const legalSuffix = org.legalSuffixRaw;
 
   switch (o.preset) {
     case 'informal':
@@ -712,10 +686,10 @@ function formatOrganization(org: OrganizationName, o: ResolvedOptions): string {
  * Format a family/household name based on preset
  */
 function formatFamily(family: FamilyName, o: ResolvedOptions): string {
-  const t = getSpaceTokens(o.output);
-  const familyName = sanitizePart(family.familyName, o.output) || '';
-  const article = sanitizePart(family.article, o.output);
-  const familyWord = sanitizePart(family.familyWord, o.output);
+  const t = getSpaceTokens();
+  const familyName = family.familyName;
+  const article = family.article;
+  const familyWord = family.familyWord;
   const style = family.style;
 
   switch (o.preset) {
@@ -768,44 +742,38 @@ function formatFamily(family: FamilyName, o: ResolvedOptions): string {
  * Format a compound name (multiple people) based on preset
  */
 function formatCompound(compound: CompoundName, o: ResolvedOptions): string {
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
   const connector = compound.connector === '&' ? '&' :
                     compound.connector === '+' ? '+' :
                     compound.connector === 'et' ? 'et' : 'and';
-  const sharedFamily = sanitizePart(compound.sharedFamily, o.output);
+  const firstOnly = o.preset === 'firstOnly' || o.preset === 'preferredFirst';
+  const familyKey = normalizeCompareKey(compound.sharedFamily);
+  const canShare = !firstOnly && o.shareLastName !== 'never' && familyKey &&
+    compound.members.every(member => member.kind === 'person' &&
+      normalizeCompareKey(member.family) === familyKey && !resolveSuffix(personEntityToLegacy(member), o.suffix, o));
+  const sharedFamily = canShare ? compound.sharedFamily : undefined;
 
-  // Format each member (renderSingle already sanitizes person parts)
   const formattedMembers = compound.members.map(member => {
     if (member.kind === 'person') {
       const parsed = personEntityToLegacy(member);
-      // For compound with shared family, omit family from individual rendering
       if (sharedFamily) {
-        const withoutFamily = { ...parsed, last: undefined };
-        return renderSingle(withoutFamily, o).fullText;
+        if (o.preset === 'formalShort') return resolvePrefix(parsed, o.prefix, o) || '';
+        // Clear all family fields so particle filing cannot reintroduce them.
+        return renderSingle({ ...parsed, last: undefined, familyParts: undefined, familyParticle: undefined }, o).fullText;
       }
       return renderSingle(parsed, o).fullText;
     }
-    // Unknown member
-    return sanitizePart((member as UnknownName).text, o.output) || '';
+    return member.text;
   }).filter(Boolean);
 
-  if (formattedMembers.length === 0) {
-    return sanitizePart(compound.meta.raw, o.output) || '';
-  }
-
-  // Join members
   const joined = formattedMembers.join(` ${connector} `);
-
-  // Prepend or append shared family depending on order
   if (sharedFamily) {
-    if (o.order === 'family-given') {
-      // Alphabetical / family-given: "Johnson, Bob & Mary"
+    if (!joined) return sharedFamily;
+    if (o.order === 'family-given' && o.preset !== 'formalShort') {
       return `${sharedFamily},${boundarySpace('commaSpace', o, t)}${joined}`;
     }
-    // Given-family: "Bob & Mary Johnson"
     return `${joined}${boundarySpace('givenToLast', o, t)}${sharedFamily}`;
   }
-
   return joined;
 }
 
@@ -813,14 +781,14 @@ function formatCompound(compound: CompoundName, o: ResolvedOptions): string {
  * Format an unknown entity
  */
 function formatUnknown(unknown: UnknownName, o: ResolvedOptions): string {
-  return sanitizePart(unknown.text || unknown.meta.raw, o.output) || '';
+  return unknown.text || unknown.meta.raw || '';
 }
 
 /**
  * Format a rejected entity (return raw input)
  */
 function formatRejected(rejected: RejectedName, o: ResolvedOptions): string {
-  return sanitizePart(rejected.meta.raw, o.output) || '';
+  return rejected.meta.raw || '';
 }
 
 /**
@@ -872,7 +840,7 @@ function ensureParsedLegacy(input: FormatInput): ParsedName {
  * - ParsedNameEntity: Entity from parseName() (person, organization, family, compound, etc.)
  * - Array of any of the above
  */
-export function formatName(
+function formatNameText(
   input: FormatInput | Array<FormatInput>,
   options?: NameFormatOptions
 ): string {
@@ -902,6 +870,11 @@ export function formatName(
       return joinList(rendered, o);
     }
 
+    if (input.some(item => {
+      const entity = typeof item === 'string' ? parseName(item) : item;
+      return isParsedNameEntity(entity) && entity.kind !== 'person';
+    })) return joinList(input.map(formatItem), o);
+
     // couple (length === 2) - use legacy rendering for couple compression
     const parsedPeople = input.map(ensureParsedLegacy);
     const [p1, p2] = parsedPeople;
@@ -926,4 +899,15 @@ export function formatName(
   // Legacy ParsedName or person string
   const parsed = ensureParsedLegacy(input);
   return renderSingle(parsed, o).fullText;
+}
+
+/** Render text first, then escape every emitted value exactly once for HTML. */
+export function formatName(
+  input: FormatInput | Array<FormatInput>,
+  options?: NameFormatOptions
+): string {
+  let result = formatNameText(input, options);
+  if (options?.noBreak === 'all') result = result.replace(/ /g, '\u00A0');
+  if (options?.output !== 'html') return result;
+  return escapeForHtml(result).replace(/\u00A0/g, '&nbsp;').replace(/\u202F/g, '&#8239;');
 }

@@ -37,7 +37,7 @@ export function classifyName(
 
   // Handle empty input
   if (!input || typeof input !== 'string' || !input.trim()) {
-    return buildUnknown('', '', locale, [], 'person');
+    return applyStrict(buildUnknown(typeof input === 'string' ? input : '', '', locale, [], 'person'), options);
   }
 
   // Normalize input
@@ -46,7 +46,7 @@ export function classifyName(
 
   // Extract email/angle bracket content if present
   const angleBracketResult = extractAngleBrackets(normalized);
-  if (angleBracketResult) {
+  if (angleBracketResult && hasAtSymbol(angleBracketResult.bracket)) {
     // Use the display part for classification
     normalized = angleBracketResult.display || normalized;
     if (hasAtSymbol(angleBracketResult.bracket)) {
@@ -64,6 +64,11 @@ export function classifyName(
   if (isAllCaps(normalized)) {
     reasons.push('HAS_ALLCAPS');
     // Don't reject, but note it
+  }
+
+  // Explicit name parts are an instruction to interpret this input as a person.
+  if (options.personParts) {
+    return applyStrict(buildPersonEntity(detectPerson(normalized, options), raw, normalized, locale), options);
   }
 
   // 1. Organization detection (highest priority)
@@ -145,6 +150,14 @@ function buildUnknown(
  * Apply strict mode if requested
  */
 function applyStrict(entity: ParsedNameEntity, options: ParseOptions): ParsedNameEntity {
+  if (entity.kind === 'person' && options.validation && options.validation !== 'none' &&
+      !/\p{L}/u.test([entity.given, entity.additionalGiven, entity.family].filter(Boolean).join(' '))) {
+    const warning = { code: 'INVALID_NAME' as const, message: 'Name text contains no Unicode letters.' };
+    entity.meta.warnings = [...(entity.meta.warnings ?? []), warning.message];
+    entity.meta.warningCodes = [...(entity.meta.warningCodes ?? []), warning.code];
+    entity.meta.warningDetails = [...(entity.meta.warningDetails ?? []), warning];
+    if (options.validation === 'reject') return { kind: 'rejected', rejectedAs: 'person', meta: entity.meta };
+  }
   if (options.strictKind === 'person' && entity.kind !== 'person') {
     const meta: ParseMeta = {
       ...entity.meta,

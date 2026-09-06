@@ -1,88 +1,12 @@
 import type { PronounExtractionResult } from './types';
-import { parsePronounSpec } from './parser';
-import { SPEC_ALIASES } from './data';
+import { parsePronounSpec, looksLikePronouns } from './parser';
+
 
 /**
  * Pattern for detecting pronouns in parentheses at the end of a name.
  * Matches: (he/him), (she/her), (they/them), etc.
  */
 const PRONOUN_SUFFIX_RE = /\s*\(([^)]+)\)\s*$/;
-
-/**
- * Pattern for detecting if something looks like pronouns (contains /).
- */
-const LOOKS_LIKE_PRONOUNS_RE = /^[a-z]+\/[a-z]+/i;
-
-/**
- * Words that indicate the parenthetical is NOT pronouns.
- */
-const NON_PRONOUN_WORDS = new Set([
-  'billing',
-  'shipping',
-  'home',
-  'work',
-  'office',
-  'mobile',
-  'cell',
-  'primary',
-  'secondary',
-  'main',
-  'alt',
-  'alternative',
-  'personal',
-  'business',
-  'emergency',
-  'contact',
-  'other',
-  'preferred',
-  'cabin',
-  'vacation',
-  'rental',
-  'legal',
-  'maiden',
-  'former',
-  'deceased',
-  'retired',
-  'inactive',
-  'accounts',
-  'payable',
-  'receivable',
-  'department',
-  'dept',
-  'div',
-  'division',
-]);
-
-/**
- * Check if a string looks like it could be pronouns.
- */
-function looksLikePronouns(spec: string): boolean {
-  const trimmed = spec.trim().toLowerCase();
-
-  // Must contain a slash to be pronoun-like
-  if (!LOOKS_LIKE_PRONOUNS_RE.test(trimmed)) {
-    return false;
-  }
-
-  // Check against known non-pronoun words
-  const firstWord = trimmed.split(/[\/\s]/)[0];
-  if (NON_PRONOUN_WORDS.has(firstWord)) {
-    return false;
-  }
-
-  // Check if it's a known alias (strong signal)
-  const normalized = trimmed.replace(/\s+/g, '');
-  if (SPEC_ALIASES[normalized]) {
-    return true;
-  }
-
-  // Check if first part looks like a pronoun (short, alphabetic)
-  if (firstWord.length <= 5 && /^[a-z]+$/i.test(firstWord)) {
-    return true;
-  }
-
-  return false;
-}
 
 /**
  * Extract pronouns from a name string if present.
@@ -176,26 +100,9 @@ export function hasPronouns(name: string): boolean {
 export function pronounsToGenderHint(
   rawSpec: string
 ): 'male' | 'female' | 'unknown' {
-  const norm = rawSpec.trim().toLowerCase().replace(/\s+/g, '');
-
-  // Check for he/him variants
-  if (
-    norm.startsWith('he/') ||
-    norm === 'he' ||
-    norm.includes('/him')
-  ) {
-    return 'male';
-  }
-
-  // Check for she/her variants
-  if (
-    norm.startsWith('she/') ||
-    norm === 'she' ||
-    norm.includes('/her')
-  ) {
-    return 'female';
-  }
-
-  // Everything else is unknown
+  const set = parsePronounSpec(rawSpec || 'they');
+  if (set.acceptedSets) return 'unknown';
+  if (set.id === 'he') return 'male';
+  if (set.id === 'she') return 'female';
   return 'unknown';
 }

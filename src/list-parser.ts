@@ -6,7 +6,9 @@ import type { ParsedRecipient, ParseListOptions, ReasonCode } from './types';
 import { classifyName } from './classifier';
 import { extractEmail, hasEmail } from './email-extractor';
 import { isNameLikeToken } from './normalize';
-import { COMMA_LEGAL_RE, matchLegalForm } from './data/legal-forms';
+import { scanDelimiters } from './delimiters';
+import { extractPrefixes } from './person-parts';
+import { matchLegalForm } from './data/legal-forms';
 import { isCommonFirstName } from './data/surnames';
 
 /**
@@ -22,86 +24,20 @@ import { isCommonFirstName } from './data/surnames';
  * - Angle brackets (don't split inside <>)
  * - Reversed names (don't split "Smith, John" on comma)
  */
-function splitRecipients(input: string): string[] {
+function splitRecipients(input: string, protectedAt: boolean[]): string[] {
   const results: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  let inAngleBrackets = false;
-  let quoteChar = '';
-
+  let start = 0;
   for (let i = 0; i < input.length; i++) {
+    if (protectedAt[i]) continue;
     const char = input[i];
-    const nextChar = input[i + 1];
-
-    // Track quote state
-    if ((char === '"' || char === "'") && !inAngleBrackets) {
-      if (!inQuotes) {
-        inQuotes = true;
-        quoteChar = char;
-      } else if (char === quoteChar) {
-        inQuotes = false;
-        quoteChar = '';
-      }
+    if (char === ';' || char === '\n' || char === ',' &&
+        !isReversedNameComma(input.slice(start, i), input.slice(i + 1))) {
+      results.push(input.slice(start, i));
+      start = i + 1;
     }
-
-    // Track angle bracket state
-    if (char === '<' && !inQuotes) {
-      inAngleBrackets = true;
-    } else if (char === '>' && !inQuotes) {
-      inAngleBrackets = false;
-    }
-
-    // Check for separators
-    if (!inQuotes && !inAngleBrackets) {
-      // Semicolon is always a separator
-      if (char === ';') {
-        const trimmed = current.trim();
-        if (trimmed) {
-          results.push(trimmed);
-        }
-        current = '';
-        continue;
-      }
-
-      // Newline is always a separator
-      if (char === '\n') {
-        const trimmed = current.trim();
-        if (trimmed) {
-          results.push(trimmed);
-        }
-        current = '';
-        continue;
-      }
-
-      // Comma is a separator UNLESS it looks like a reversed name
-      if (char === ',') {
-        // Look ahead to see if this is a reversed name pattern
-        // Or if it's a comma before a legal suffix (e.g., "Microsoft, Inc.")
-        if (!isReversedNameComma(current, input.slice(i + 1))) {
-          // It's a separator!
-          const trimmed = current.trim();
-          if (trimmed) {
-            results.push(trimmed);
-          }
-          current = '';
-          continue;
-        }
-      }
-    }
-
-    current += char;
   }
-
-  // Don't forget the last segment
-  const trimmed = current.trim();
-  if (trimmed) {
-    results.push(trimmed);
-  }
-
-  // Remove common prefixes like "To:", "Cc:", "Bcc:"
-  return results.map(r => {
-    return r.replace(/^(To|Cc|Bcc|From):\s*/i, '').trim();
-  }).filter(Boolean);
+  results.push(input.slice(start));
+  return results.map(r => r.trim().replace(/^(To|Cc|Bcc|From):\s*/i, '').trim()).filter(Boolean);
 }
 
 /**
@@ -121,6 +57,9 @@ function isReversedNameComma(before: string, after: string): boolean {
 
   // If before is empty, it's not a reversed name
   if (!beforeTrimmed) return false;
+
+  // A completed mailbox cannot be the surname portion of a reversed name.
+  if (hasEmail(beforeTrimmed)) return false;
 
   // Count tokens before comma (excluding commas from count)
   const beforeTokens = beforeTrimmed.split(/[\s,]+/).filter(Boolean);
@@ -142,7 +81,7 @@ function isReversedNameComma(before: string, after: string): boolean {
 
   // Get the first word after the comma
   const afterTokens = afterTrimmed.split(/[\s,;\r\n]+/).filter(Boolean);
-  const firstAfter = afterTokens[0];
+  const firstAfter = extractPrefixes([...afterTokens], {})[0];
   if (!firstAfter) return false;
 
   // Check if after is a suffix (Jr., Sr., III, etc.)
@@ -220,7 +159,15 @@ export function parseNameList(
     return [];
   }
 
-  const recipients = splitRecipients(input);
+  const { protectedAt, warnings } = scanDelimiters(input);
+  if (warnings.length) {
+    // Keep every address in raw; extracting just one would silently lose recipients.
+    return [{ raw: input, meta: {
+      confidence: 0, reasons: [], warnings: warnings.map(w => w.message),
+      warningCodes: ['MALFORMED_RECIPIENT'], warningDetails: warnings,
+    } }];
+  }
+  const recipients = splitRecipients(input, protectedAt);
   const results: ParsedRecipient[] = [];
 
   for (const recipientRaw of recipients) {
@@ -265,6 +212,13 @@ export function parseNameList(
     } else {
       // No email - parse as name
       const entity = classifyName(recipientRaw, options);
+      if (/@|mailto:|smtp:/i.test(recipientRaw)) {
+        const warning = { code: 'INVALID_EMAIL' as const, message: 'Could not extract one complete mailbox; review the original input.' };
+        entity.meta.confidence = 0.25;
+        entity.meta.warnings = [...(entity.meta.warnings ?? []), warning.message];
+        entity.meta.warningCodes = [...(entity.meta.warningCodes ?? []), warning.code];
+        entity.meta.warningDetails = [...(entity.meta.warningDetails ?? []), warning];
+      }
       results.push({
         raw: recipientRaw,
         display: entity,

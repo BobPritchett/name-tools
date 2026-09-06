@@ -89,6 +89,8 @@ var MULTI_WORD_PARTICLES = [
   "da la"
 ];
 function isParticle(str) {
+  if (/^\p{L}\.$/u.test(str) || /^\p{Lu}$/u.test(str))
+    return false;
   return isInList(PARTICLES, str);
 }
 function isMultiWordParticle(words) {
@@ -852,21 +854,21 @@ function classifyType(normalizedKey, ctx) {
     return "style";
   if (ctx === "prefix" && normalizedKey.includes(" ")) {
     const k = normalizedKey;
-    if (k.includes("EXCELLENCY") || k.includes("HONOURABLE") || k.includes("HON"))
+    if (/\b(EXCELLENCY|HONOURABLE|HON)\b/.test(k))
       return "style";
-    if (k.includes("JUDGE") || k.includes("JUSTICE"))
+    if (/\b(JUDGE|JUSTICE)\b/.test(k))
       return "judicial";
-    if (k.includes("RABBI") || k.includes("IMAM") || k.includes("REVEREND") || k.includes("SISTER") || k.includes("BROTHER") || k.includes("FATHER"))
+    if (/\b(RABBI|IMAM|REVEREND|SISTER|BROTHER|FATHER)\b/.test(k))
       return "religious";
-    if (k.includes("ADMIRAL") || k.includes("MARSHAL") || k.includes("GENERAL") || k.includes("COLONEL") || k.includes("CAPTAIN") || k.includes("LIEUTENANT") || k.includes("SERGEANT")) {
+    if (/\b(ADMIRAL|MARSHAL|GENERAL|COLONEL|CAPTAIN|LIEUTENANT|SERGEANT)\b/.test(k)) {
       return "military";
     }
   }
   if (ctx === "suffix" && normalizedKey.includes(" ")) {
     const k = normalizedKey;
-    if (k.includes("PHD") || k.includes("MBA") || k.includes("MD") || k.includes("JD"))
+    if (/\b(PHD|MBA|MD|JD)\b/.test(k))
       return "education";
-    if (k.includes("ESQ") || k.includes("CPA") || k.includes("RN") || k.includes("PE"))
+    if (/\b(ESQ|CPA|RN|PE)\b/.test(k))
       return "professional";
   }
   return "other";
@@ -993,14 +995,23 @@ function buildAffixTokens(displayValue, ctx) {
 function normalizeInput(raw) {
   if (!raw)
     return "";
-  let s = raw.trim();
+  let s = raw.normalize("NFC").trim();
   s = s.replace(/\s+/g, " ");
-  s = s.replace(/[""]/g, '"');
-  s = s.replace(/['']/g, "'");
+  s = s.replace(/[\u201c\u201d]/g, '"');
+  s = s.replace(/[\u2018\u2019\u02bc]/g, "'");
   s = s.replace(/\s*&\s*/g, " & ");
   s = s.replace(/\s*\+\s*/g, " + ");
   s = s.replace(/[,\s]+$/g, "");
   return s;
+}
+function extractQuotedNickname(text) {
+  const match = text.match(/(?:^|\s)(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')(?=$|[\s,])/u);
+  if (!match)
+    return { main: text };
+  return {
+    main: text.replace(match[0], " ").replace(/\s+/g, " ").trim(),
+    nickname: (match[1] ?? match[2]).replace(/\\(.)/g, "$1").trim() || void 0
+  };
 }
 function tokenize(text) {
   return text.split(/\s+/).filter(Boolean);
@@ -1008,17 +1019,7 @@ function tokenize(text) {
 function isNameLikeToken(token) {
   if (/^([A-Z]\.?)+$/.test(token))
     return true;
-  return /^\p{Lu}[\p{L}\p{M}]*(?:['-][\p{L}\p{M}]+)*$/u.test(token);
-}
-function extractParenContent(text) {
-  const match = text.match(/\s*\(([^)]+)\)\s*/);
-  if (match) {
-    return {
-      main: text.replace(match[0], " ").replace(/\s+/g, " ").trim(),
-      paren: match[1].trim()
-    };
-  }
-  return null;
+  return /^[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}]*(?:['-][\p{L}\p{M}]+)*$/u.test(token);
 }
 function isAllCaps(text) {
   const letters = text.replace(/[^a-zA-Z]/g, "");
@@ -1042,6 +1043,416 @@ function stripLeadingThe(text) {
 }
 function hasPluralSurnameEnding(text) {
   return /\b[A-Z][a-z]+(s|es)\s*$/i.test(text);
+}
+
+// src/pronouns/data.ts
+var BUILT_IN_PRONOUNS = {
+  // Standard pronouns
+  he: {
+    id: "he",
+    label: "he/him",
+    subject: "he",
+    object: "him",
+    possessiveDeterminer: "his",
+    possessivePronoun: "his",
+    reflexive: "himself",
+    notes: "Masculine pronouns"
+  },
+  she: {
+    id: "she",
+    label: "she/her",
+    subject: "she",
+    object: "her",
+    possessiveDeterminer: "her",
+    possessivePronoun: "hers",
+    reflexive: "herself",
+    notes: "Feminine pronouns"
+  },
+  they: {
+    id: "they",
+    label: "they/them",
+    subject: "they",
+    object: "them",
+    possessiveDeterminer: "their",
+    possessivePronoun: "theirs",
+    reflexive: "themselves",
+    notes: "Singular they/them pronouns"
+  },
+  it: {
+    id: "it",
+    label: "it/its",
+    subject: "it",
+    object: "it",
+    possessiveDeterminer: "its",
+    possessivePronoun: "its",
+    reflexive: "itself",
+    notes: "Neutral/inanimate pronouns"
+  },
+  // Neopronouns
+  "ze-hir": {
+    id: "ze-hir",
+    label: "ze/hir",
+    subject: "ze",
+    object: "hir",
+    possessiveDeterminer: "hir",
+    possessivePronoun: "hirs",
+    reflexive: "hirself",
+    notes: "Neopronouns ze/hir"
+  },
+  "ze-zir": {
+    id: "ze-zir",
+    label: "ze/zir",
+    subject: "ze",
+    object: "zir",
+    possessiveDeterminer: "zir",
+    possessivePronoun: "zirs",
+    reflexive: "zirself",
+    notes: "Neopronouns ze/zir"
+  },
+  "xe-xem": {
+    id: "xe-xem",
+    label: "xe/xem",
+    subject: "xe",
+    object: "xem",
+    possessiveDeterminer: "xyr",
+    possessivePronoun: "xyrs",
+    reflexive: "xemself",
+    notes: "Neopronouns xe/xem"
+  },
+  "fae-faer": {
+    id: "fae-faer",
+    label: "fae/faer",
+    subject: "fae",
+    object: "faer",
+    possessiveDeterminer: "faer",
+    possessivePronoun: "faers",
+    reflexive: "faerself",
+    notes: "Neopronouns fae/faer"
+  },
+  "ey-em": {
+    id: "ey-em",
+    label: "ey/em",
+    subject: "ey",
+    object: "em",
+    possessiveDeterminer: "eir",
+    possessivePronoun: "eirs",
+    reflexive: "emself",
+    notes: "Neopronouns ey/em (Spivak)"
+  },
+  // Special pseudo-sets
+  any: {
+    id: "any",
+    label: "any pronouns",
+    subject: "they",
+    object: "them",
+    possessiveDeterminer: "their",
+    possessivePronoun: "theirs",
+    reflexive: "themselves",
+    notes: "User accepts any pronouns; defaults to they/them for text generation"
+  },
+  "name-only": {
+    id: "name-only",
+    label: "use name only",
+    subject: "",
+    object: "",
+    possessiveDeterminer: "",
+    possessivePronoun: "",
+    reflexive: "",
+    notes: "User prefers name instead of pronouns; consumer must handle empty strings"
+  }
+};
+var SPEC_ALIASES = {
+  // he/him family
+  "he/him": "he",
+  "he/his": "he",
+  "he/him/his": "he",
+  "he/him/his/his": "he",
+  "he/him/his/his/himself": "he",
+  // she/her family
+  "she/her": "she",
+  "she/hers": "she",
+  "she/her/hers": "she",
+  "she/her/her/hers": "she",
+  "she/her/her/hers/herself": "she",
+  // they/them family
+  "they/them": "they",
+  "they/their": "they",
+  "they/theirs": "they",
+  "they/them/their": "they",
+  "they/them/their/theirs": "they",
+  "they/them/their/theirs/themselves": "they",
+  "they/them/their/theirs/themself": "they",
+  // it/its family
+  "it/its": "it",
+  "it/it/its": "it",
+  "it/it/its/its/itself": "it",
+  // Neopronouns - common short forms
+  "ze/hir": "ze-hir",
+  "ze/hir/hirs": "ze-hir",
+  "ze/zir": "ze-zir",
+  "ze/zir/zirs": "ze-zir",
+  "xe/xem": "xe-xem",
+  "xe/xem/xyr": "xe-xem",
+  "fae/faer": "fae-faer",
+  "fae/faer/faers": "fae-faer",
+  "ey/em": "ey-em",
+  "ey/em/eir": "ey-em",
+  // Special sets
+  any: "any",
+  "any pronouns": "any",
+  "all pronouns": "any",
+  "no pronouns": "name-only",
+  "name-only": "name-only",
+  "use name": "name-only",
+  "use name only": "name-only",
+  "name only": "name-only"
+};
+
+// src/pronouns/parser.ts
+function normalizeSpec(spec) {
+  return spec.trim().toLowerCase().replace(/\s+/g, " ").replace(/\s*\/\s*/g, "/");
+}
+function mixedSets(norm) {
+  const tokens = norm.split("/");
+  let ids = [];
+  if (tokens.length > 1 && tokens.every((t) => ["he", "she", "they", "it"].includes(t))) {
+    ids = tokens;
+  } else if (tokens.length >= 4 && tokens.length % 2 === 0) {
+    for (let i = 0; i < tokens.length; i += 2) {
+      const pair = tokens.slice(i, i + 2).join("/");
+      if (!Object.prototype.hasOwnProperty.call(SPEC_ALIASES, pair))
+        return void 0;
+      ids.push(SPEC_ALIASES[pair]);
+    }
+  }
+  ids = [...new Set(ids)];
+  return ids.length > 1 ? ids.map((id) => ({ ...BUILT_IN_PRONOUNS[id] })) : void 0;
+}
+function looksLikePronouns(spec) {
+  const norm = normalizeSpec(spec);
+  if (Object.prototype.hasOwnProperty.call(SPEC_ALIASES, norm) || mixedSets(norm))
+    return true;
+  const tokens = norm.split("/");
+  return tokens.length === 5 && tokens.every((t) => /^[a-z]+$/.test(t)) && /selves$|self$/.test(tokens[4]);
+}
+function deriveReflexive(subject) {
+  const s = subject.toLowerCase();
+  if (s === "he")
+    return "himself";
+  if (s === "she")
+    return "herself";
+  if (s === "it")
+    return "itself";
+  if (s === "they")
+    return "themselves";
+  return subject + "self";
+}
+function parsePronounSpec(spec) {
+  const norm = normalizeSpec(spec);
+  const aliasId = Object.prototype.hasOwnProperty.call(SPEC_ALIASES, norm) ? SPEC_ALIASES[norm] : void 0;
+  if (aliasId && Object.prototype.hasOwnProperty.call(BUILT_IN_PRONOUNS, aliasId)) {
+    return { ...BUILT_IN_PRONOUNS[aliasId] };
+  }
+  if (Object.prototype.hasOwnProperty.call(BUILT_IN_PRONOUNS, norm)) {
+    return { ...BUILT_IN_PRONOUNS[norm] };
+  }
+  const acceptedSets = mixedSets(norm);
+  if (acceptedSets) {
+    return {
+      ...acceptedSets[0],
+      id: norm,
+      label: norm,
+      acceptedSets,
+      notes: "Multiple accepted sets; text generation uses the first listed set."
+    };
+  }
+  const rawTokens = spec.split("/").map((t) => t.trim()).filter(Boolean);
+  if (rawTokens.length < 1) {
+    throw new Error(`Invalid pronoun spec: "${spec}". Expected at least one token.`);
+  }
+  const [subject, second, third, fourth, fifth] = rawTokens;
+  let object = "";
+  let possDet = "";
+  let possPron = "";
+  let reflexive = "";
+  if (rawTokens.length === 1) {
+    const maybeId = subject.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(BUILT_IN_PRONOUNS, maybeId)) {
+      return { ...BUILT_IN_PRONOUNS[maybeId] };
+    }
+    object = subject;
+    possDet = subject + "'s";
+    possPron = possDet;
+    reflexive = deriveReflexive(subject);
+  } else if (rawTokens.length === 2) {
+    const subjLower = subject.toLowerCase();
+    const secondLower = second.toLowerCase();
+    if (subjLower === "he" && (secondLower === "him" || secondLower === "his")) {
+      return { ...BUILT_IN_PRONOUNS["he"] };
+    }
+    if (subjLower === "she" && secondLower.startsWith("her")) {
+      return { ...BUILT_IN_PRONOUNS["she"] };
+    }
+    if (subjLower === "they" && (secondLower === "them" || secondLower.startsWith("their"))) {
+      return { ...BUILT_IN_PRONOUNS["they"] };
+    }
+    object = second;
+    possDet = second;
+    possPron = second;
+    reflexive = deriveReflexive(subject);
+  } else if (rawTokens.length === 3) {
+    object = second;
+    possDet = third;
+    possPron = third;
+    reflexive = deriveReflexive(subject);
+  } else if (rawTokens.length === 4) {
+    object = second;
+    possDet = third;
+    possPron = fourth;
+    reflexive = deriveReflexive(subject);
+  } else {
+    object = second;
+    possDet = third;
+    possPron = fourth;
+    reflexive = fifth || deriveReflexive(subject);
+  }
+  return {
+    id: norm.replace(/\s+/g, ""),
+    label: rawTokens.join("/"),
+    subject,
+    object,
+    possessiveDeterminer: possDet,
+    possessivePronoun: possPron,
+    reflexive,
+    notes: "Custom pronoun set"
+  };
+}
+function getPronounSet(input) {
+  if (!input) {
+    throw new Error("getPronounSet: input is required");
+  }
+  if (typeof input === "object") {
+    return { ...input, ...input.acceptedSets ? { acceptedSets: input.acceptedSets.map(getPronounSet) } : {} };
+  }
+  return parsePronounSpec(input);
+}
+
+// src/person-parts.ts
+var PERSON_HONORIFIC_RE = /^(mr|mrs|ms|miss|mx|dr|prof|sir|dame|rev|fr|rabbi|imam|pastor|judge|justice|capt|maj|col|gen|adm|sgt|lt)(?:\.\s*|\s+|$)/i;
+function extractNickname(text, result) {
+  let workingText = text;
+  const quoted = extractQuotedNickname(workingText);
+  result.nickname = quoted.nickname;
+  workingText = quoted.main;
+  const noteWords = /^(billing|shipping|home|work|office|cabin|legal|maiden|former|deceased|retired|inactive|accounts|department|sales|support)$/i;
+  workingText = workingText.replace(/\(([^()]*)\)|\[([^\[\]]*)\]/g, (_, paren, bracket) => {
+    const value = (paren ?? bracket).trim();
+    if (!value)
+      return " ";
+    if (looksLikePronouns(value) && !result.pronouns) {
+      result.pronouns = parsePronounSpec(value);
+    } else if (!result.fullGiven && !noteWords.test(value) && value.split(/\s+/).every((t) => isNameLikeToken(t) || isParticle(t))) {
+      result.fullGiven = value;
+    } else {
+      (result.annotations ?? (result.annotations = [])).push(value);
+    }
+    return " ";
+  }).replace(/\s+/g, " ").trim();
+  return workingText;
+}
+function extractSuffixes(text, result) {
+  let workingText = text;
+  const suffixesFound = [];
+  const parts = workingText.split(",");
+  while (parts.length > 1) {
+    const lastPart = parts[parts.length - 1].trim();
+    const firstWordOfLast = lastPart.split(/\s+/)[0];
+    if (looksLikeKnownOrHeuristicSuffix(firstWordOfLast) || looksLikeKnownOrHeuristicSuffix(lastPart) || looksLikeUnknownPostNominalChunk(lastPart) || /\b(queen|king|consort)\b/i.test(lastPart)) {
+      suffixesFound.unshift(lastPart);
+      parts.pop();
+    } else {
+      break;
+    }
+  }
+  workingText = parts.join(",").trim();
+  const spaceParts = workingText.split(/\s+/);
+  const spaceSuffixes = [];
+  while (spaceParts.length > 1) {
+    const lastWord = spaceParts[spaceParts.length - 1];
+    const cleanWord = lastWord.replace(/[,]$/, "");
+    const affix = buildAffixTokens(cleanWord, "suffix")?.[0];
+    const identity = affix?.type === "generational" || affix?.type === "dynasticNumber";
+    const abbreviation = /[.]/.test(cleanWord) || /[A-Z].*[A-Z]/.test(cleanWord) || cleanWord === affix?.canonicalShort?.replace(/\./g, "");
+    const contextualSuffix = affix?.type !== "style" && (identity || abbreviation || spaceParts.length > 2 && cleanWord === cleanWord.toLowerCase());
+    if (looksLikeKnownOrHeuristicSuffix(cleanWord) && contextualSuffix) {
+      spaceSuffixes.unshift(lastWord);
+      spaceParts.pop();
+    } else {
+      break;
+    }
+  }
+  const allSuffixes = [...spaceSuffixes, ...suffixesFound];
+  if (allSuffixes.length > 0) {
+    result.suffix = allSuffixes.join(", ");
+    workingText = spaceParts.join(" ").trim();
+  }
+  return workingText;
+}
+function extractPrefixes(parts, result) {
+  const prefixesFound = [];
+  const attachedPrefix = parts[0]?.match(PERSON_HONORIFIC_RE);
+  if (attachedPrefix && attachedPrefix[0].length < parts[0].length) {
+    parts = [attachedPrefix[0].trim(), parts[0].slice(attachedPrefix[0].length), ...parts.slice(1)];
+  }
+  const looksLikePrefix = (value) => {
+    const tokens = buildAffixTokens(value, "prefix");
+    return !!tokens && tokens.length > 0 && tokens.every((t) => t.type !== "other");
+  };
+  while (parts.length > 1) {
+    let matchFound = false;
+    for (let len = Math.min(parts.length - 1, 5); len >= 1; len--) {
+      const candidate = parts.slice(0, len).join(" ");
+      if (looksLikePrefix(candidate)) {
+        prefixesFound.push(candidate);
+        parts.splice(0, len);
+        matchFound = true;
+        break;
+      }
+    }
+    if (!matchFound) {
+      break;
+    }
+  }
+  if (prefixesFound.length > 0) {
+    result.prefix = prefixesFound.join(" ");
+  }
+  return parts;
+}
+function looksLikeKnownOrHeuristicSuffix(value) {
+  const tokens = buildAffixTokens(value, "suffix");
+  return !!tokens && tokens.length > 0 && tokens.some((t) => t.type !== "other");
+}
+function looksLikeUnknownPostNominalChunk(value) {
+  const v = value.trim().replace(/^[,;:\s]+/, "").replace(/[,;:\s]+$/, "");
+  if (!v)
+    return false;
+  if (v.length > 18)
+    return false;
+  if (/\d/.test(v))
+    return false;
+  if (/[^\p{L}.\-\s]/u.test(v))
+    return false;
+  if (!/[.]/.test(v) && !/[A-Z]/.test(v))
+    return false;
+  const lettersOnly = v.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[.\-\s]/g, "");
+  if (!/^[A-Za-z]+$/.test(lettersOnly))
+    return false;
+  if (lettersOnly.length < 2 || lettersOnly.length > 10)
+    return false;
+  const upperCount = (lettersOnly.match(/[A-Z]/g) ?? []).length;
+  if (!/[.]/.test(v) && upperCount / lettersOnly.length < 0.7)
+    return false;
+  return true;
 }
 
 // src/data/legal-forms.ts
@@ -1270,6 +1681,11 @@ function detectOrganization(normalized, raw) {
     organizationTermRaw = terminalNounMatch.raw;
     organizationTermKind = terminalNounMatch.kind;
   }
+  const personParts = {};
+  const nameTokens = extractPrefixes(tokenize(normalized), personParts);
+  if (!legalSuffixResult && personParts.prefix && nameTokens.length >= 2 && nameTokens.length <= 3 && nameTokens.every(isNameLikeToken) && /^(church|temple)$/i.test(nameTokens[nameTokens.length - 1]) && !/\b(bank|university|college|hospital|clinic|ministry|department)\b/i.test(normalized)) {
+    return { isOrg: false, confidence: 0, reasons: [] };
+  }
   if (hasDbaPattern(normalized)) {
     reasons.push("ORG_DBA");
     confidence = Math.max(confidence, 0.75);
@@ -1330,622 +1746,19 @@ function buildOrganizationEntity(result, raw, normalized, locale = "en") {
   };
 }
 
-// src/detectors/compound.ts
-var COMPOUND_CONNECTOR_RE = /(?:^|\s)(&|and|\+|et|;|\|)(?:\s|$)|(?:\s)(\/)\s/i;
-var PAIRED_HONORIFIC_PATTERNS = [
-  { pattern: /^mr\.?\s*[&+]\s*mrs\.?/i, first: "Mr.", second: "Mrs." },
-  { pattern: /^mr\.?\s+and\s+mrs\.?/i, first: "Mr.", second: "Mrs." },
-  { pattern: /^mr\.?\s*[&+]\s*ms\.?/i, first: "Mr.", second: "Ms." },
-  { pattern: /^mr\.?\s+and\s+ms\.?/i, first: "Mr.", second: "Ms." },
-  { pattern: /^mr\.?\s*[&+]\s*mr\.?/i, first: "Mr.", second: "Mr." },
-  { pattern: /^mr\.?\s+and\s+mr\.?/i, first: "Mr.", second: "Mr." },
-  { pattern: /^mrs\.?\s*[&+]\s*mrs\.?/i, first: "Mrs.", second: "Mrs." },
-  { pattern: /^mrs\.?\s+and\s+mrs\.?/i, first: "Mrs.", second: "Mrs." },
-  { pattern: /^ms\.?\s*[&+]\s*ms\.?/i, first: "Ms.", second: "Ms." },
-  { pattern: /^ms\.?\s+and\s+ms\.?/i, first: "Ms.", second: "Ms." },
-  { pattern: /^dr\.?\s*[&+]\s*mrs\.?/i, first: "Dr.", second: "Mrs." },
-  { pattern: /^dr\.?\s+and\s+mrs\.?/i, first: "Dr.", second: "Mrs." },
-  { pattern: /^dr\.?\s*[&+]\s*mr\.?/i, first: "Dr.", second: "Mr." },
-  { pattern: /^dr\.?\s+and\s+mr\.?/i, first: "Dr.", second: "Mr." },
-  { pattern: /^dr\.?\s*[&+]\s*ms\.?/i, first: "Dr.", second: "Ms." },
-  { pattern: /^dr\.?\s+and\s+ms\.?/i, first: "Dr.", second: "Ms." },
-  { pattern: /^dr\.?\s*[&+]\s*dr\.?/i, first: "Dr.", second: "Dr." },
-  { pattern: /^dr\.?\s+and\s+dr\.?/i, first: "Dr.", second: "Dr." }
-];
-var PLURAL_HONORIFICS = {
-  "drs": "Dr.",
-  "drs.": "Dr.",
-  "doctors": "Dr.",
-  "messrs": "Mr.",
-  "messrs.": "Mr.",
-  "messieurs": "Mr.",
-  "mmes": "Mrs.",
-  "mmes.": "Mrs.",
-  "mesdames": "Mrs.",
-  "profs": "Prof.",
-  "profs.": "Prof.",
-  "professors": "Prof.",
-  "revs": "Rev.",
-  "revs.": "Rev.",
-  "reverends": "Rev."
-};
-var SINGLE_HONORIFIC_RE = /^(mr|mrs|ms|miss|mx|dr|prof|sir|dame|rev|fr|rabbi|imam|pastor|judge|justice|capt|maj|col|gen|adm|sgt|lt)(?:\.\s*|\s+|$)/i;
-var SUFFIX_SET = /* @__PURE__ */ new Set([
-  "jr",
-  "jr.",
-  "sr",
-  "sr.",
-  "ii",
-  "iii",
-  "iv",
-  "v",
-  "vi",
-  "vii",
-  "viii",
-  "ix",
-  "x",
-  "phd",
-  "ph.d.",
-  "ph.d",
-  "md",
-  "m.d.",
-  "dds",
-  "d.d.s.",
-  "dmd",
-  "d.m.d.",
-  "esq",
-  "esq.",
-  "jd",
-  "j.d.",
-  "mba",
-  "m.b.a.",
-  "cpa",
-  "cfa",
-  "rn",
-  "np",
-  "pa-c",
-  "obe",
-  "mbe",
-  "cbe",
-  "kbe",
-  "dbe"
-]);
-function isSuffixToken(token) {
-  return SUFFIX_SET.has(token.toLowerCase().replace(/\.$/, ""));
-}
-function getConnectorType(connector) {
-  const lower = connector.toLowerCase().trim();
-  if (lower === "&")
-    return "&";
-  if (lower === "and")
-    return "and";
-  if (lower === "+")
-    return "+";
-  if (lower === "et")
-    return "et";
-  return "unknown";
-}
-function detectPairedHonorifics(text) {
-  for (const pair of PAIRED_HONORIFIC_PATTERNS) {
-    if (pair.pattern.test(text)) {
-      return pair;
-    }
-  }
-  return null;
-}
-function detectPluralHonorific(text) {
-  const tokens = tokenize(text);
-  if (tokens.length === 0)
-    return null;
-  const firstToken = tokens[0].toLowerCase();
-  const singular = PLURAL_HONORIFICS[firstToken];
-  if (singular) {
-    const remainder = tokens.slice(1).join(" ");
-    return { plural: tokens[0], singular, remainder };
-  }
-  return null;
-}
-function parseMemberTokens(text) {
-  let workingText = text.trim();
-  let honorific;
-  let suffix;
-  const honorificMatch = workingText.match(SINGLE_HONORIFIC_RE);
-  if (honorificMatch) {
-    honorific = honorificMatch[0].trim();
-    workingText = workingText.slice(honorificMatch[0].length).trim();
-  }
-  const commaIdx = workingText.lastIndexOf(",");
-  if (commaIdx > 0) {
-    const afterComma = workingText.slice(commaIdx + 1).trim();
-    const suffixTokens = tokenize(afterComma);
-    if (suffixTokens.length > 0 && isSuffixToken(suffixTokens[0])) {
-      suffix = afterComma;
-      workingText = workingText.slice(0, commaIdx).trim();
-    }
-  }
-  const tokens = tokenize(workingText);
-  while (tokens.length > 1 && isSuffixToken(tokens[tokens.length - 1])) {
-    const suffixToken = tokens.pop();
-    suffix = suffix ? `${suffixToken}, ${suffix}` : suffixToken;
-  }
-  workingText = tokens.join(" ");
-  const nameTokens = tokenize(workingText);
-  let given;
-  let middle;
-  let family;
-  if (nameTokens.length === 0) {
-  } else if (nameTokens.length === 1) {
-    given = nameTokens[0];
-  } else {
-    given = nameTokens[0];
-    family = nameTokens[nameTokens.length - 1];
-    if (nameTokens.length > 2) {
-      middle = nameTokens.slice(1, -1).join(" ");
-    }
-  }
-  return { honorific, given, middle, family, suffix, raw: text };
-}
-function detectCompound(normalized) {
-  const reasons = [];
-  const pairedMatch = detectPairedHonorifics(normalized);
-  if (pairedMatch) {
-    const remainder = normalized.replace(pairedMatch.pattern, "").trim();
-    const tokens = tokenize(remainder);
-    reasons.push("COMPOUND_CONNECTOR");
-    reasons.push("COMPOUND_PAIRED_HONORIFIC");
-    if (tokens.length === 1 && isNameLikeToken(tokens[0])) {
-      reasons.push("COMPOUND_SHARED_FAMILY");
-      return {
-        isCompound: true,
-        confidence: 0.75,
-        reasons,
-        connector: "&",
-        leftPart: pairedMatch.first,
-        rightPart: pairedMatch.second,
-        sharedFamily: tokens[0],
-        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
-      };
-    }
-    if (tokens.length === 2 && isNameLikeToken(tokens[0]) && isNameLikeToken(tokens[1])) {
-      reasons.push("COMPOUND_SHARED_FAMILY");
-      return {
-        isCompound: true,
-        confidence: 1,
-        reasons,
-        connector: "&",
-        leftPart: `${pairedMatch.first} ${tokens[0]}`,
-        rightPart: pairedMatch.second,
-        sharedFamily: tokens[1],
-        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
-      };
-    }
-    const innerConnectorMatch = remainder.match(COMPOUND_CONNECTOR_RE);
-    if (innerConnectorMatch) {
-      const connectorIdx2 = innerConnectorMatch.index;
-      const fullMatch2 = innerConnectorMatch[0];
-      const connector2 = innerConnectorMatch[1] || innerConnectorMatch[2];
-      const leftName = remainder.slice(0, connectorIdx2).trim();
-      const rightName = remainder.slice(connectorIdx2 + fullMatch2.length).trim();
-      if (leftName && rightName) {
-        const rightTokens2 = tokenize(rightName);
-        let sharedFamily2;
-        if (rightTokens2.length >= 2) {
-          const lastToken = rightTokens2[rightTokens2.length - 1];
-          if (isNameLikeToken(lastToken) && !isSuffixToken(lastToken)) {
-            sharedFamily2 = lastToken;
-            reasons.push("COMPOUND_SHARED_FAMILY");
-          }
-        }
-        return {
-          isCompound: true,
-          confidence: sharedFamily2 ? 1 : 0.75,
-          reasons,
-          connector: getConnectorType(connector2),
-          leftPart: `${pairedMatch.first} ${leftName}`.trim(),
-          rightPart: `${pairedMatch.second} ${rightName}`.trim(),
-          sharedFamily: sharedFamily2,
-          pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
-        };
-      }
-    }
-    if (remainder) {
-      reasons.push("COMPOUND_SHARED_FAMILY");
-      return {
-        isCompound: true,
-        confidence: 0.75,
-        reasons,
-        connector: "&",
-        leftPart: pairedMatch.first,
-        rightPart: pairedMatch.second,
-        sharedFamily: remainder,
-        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
-      };
-    }
-  }
-  const pluralMatch = detectPluralHonorific(normalized);
-  if (pluralMatch) {
-    const connectorMatch2 = pluralMatch.remainder.match(COMPOUND_CONNECTOR_RE);
-    if (connectorMatch2) {
-      const connectorIdx2 = connectorMatch2.index;
-      const fullMatch2 = connectorMatch2[0];
-      const connector2 = connectorMatch2[1] || connectorMatch2[2];
-      const leftName = pluralMatch.remainder.slice(0, connectorIdx2).trim();
-      const rightName = pluralMatch.remainder.slice(connectorIdx2 + fullMatch2.length).trim();
-      if (leftName && rightName) {
-        reasons.push("COMPOUND_CONNECTOR");
-        reasons.push("COMPOUND_PLURAL_HONORIFIC");
-        const leftPart2 = `${pluralMatch.singular} ${leftName}`.trim();
-        const rightPart2 = `${pluralMatch.singular} ${rightName}`.trim();
-        const rightTokens2 = tokenize(rightName);
-        let sharedFamily2;
-        if (rightTokens2.length >= 2) {
-          const lastToken = rightTokens2[rightTokens2.length - 1];
-          if (isNameLikeToken(lastToken) && !isSuffixToken(lastToken)) {
-            sharedFamily2 = lastToken;
-            reasons.push("COMPOUND_SHARED_FAMILY");
-          }
-        }
-        return {
-          isCompound: true,
-          confidence: sharedFamily2 ? 1 : 0.75,
-          reasons,
-          connector: getConnectorType(connector2),
-          leftPart: leftPart2,
-          rightPart: rightPart2,
-          sharedFamily: sharedFamily2,
-          pluralHonorific: pluralMatch.plural,
-          singularHonorific: pluralMatch.singular
-        };
-      }
-    }
-  }
-  const connectorMatch = normalized.match(COMPOUND_CONNECTOR_RE);
-  if (!connectorMatch) {
-    return { isCompound: false, confidence: 0, reasons: [] };
-  }
-  const connectorIdx = connectorMatch.index;
-  const fullMatch = connectorMatch[0];
-  const connector = connectorMatch[1] || connectorMatch[2];
-  const connectorType = getConnectorType(connector);
-  const leftPart = normalized.slice(0, connectorIdx).trim();
-  const rightPart = normalized.slice(connectorIdx + fullMatch.length).trim();
-  if (!leftPart || !rightPart) {
-    return { isCompound: false, confidence: 0, reasons: [] };
-  }
-  const leftTokens = tokenize(leftPart);
-  const rightTokens = tokenize(rightPart);
-  const leftHasName = leftTokens.some(isNameLikeToken);
-  const rightHasName = rightTokens.some(isNameLikeToken);
-  if (!leftHasName || !rightHasName) {
-    return { isCompound: false, confidence: 0, reasons: [] };
-  }
-  reasons.push("COMPOUND_CONNECTOR");
-  let confidence = 0.5;
-  if (leftHasName && rightHasName) {
-    confidence = 0.75;
-  }
-  let sharedFamily;
-  if (rightTokens.length >= 2) {
-    let familyIdx = rightTokens.length - 1;
-    while (familyIdx >= 0 && isSuffixToken(rightTokens[familyIdx])) {
-      familyIdx--;
-    }
-    if (familyIdx >= 1) {
-      const potentialShared = rightTokens[familyIdx];
-      if (isNameLikeToken(potentialShared)) {
-        const leftParsed = parseMemberTokens(leftPart);
-        if (!leftParsed.family || leftParsed.given === leftParsed.family) {
-          sharedFamily = potentialShared;
-          reasons.push("COMPOUND_SHARED_FAMILY");
-          confidence = 1;
-        }
-      }
-    }
-  }
-  if (!sharedFamily && rightTokens.length === 1 && isNameLikeToken(rightTokens[0])) {
-    const leftLower = leftPart.toLowerCase();
-    if (/^(mr|mrs|ms|dr|rev)\.?\s*/i.test(leftLower)) {
-      sharedFamily = rightTokens[0];
-      reasons.push("COMPOUND_SHARED_FAMILY");
-      confidence = 0.75;
-    }
-  }
-  if (!sharedFamily && leftPart.includes(",")) {
-    const commaParts = leftPart.split(",").map((p) => p.trim());
-    if (commaParts.length >= 2 && isNameLikeToken(commaParts[0])) {
-      sharedFamily = commaParts[0];
-      reasons.push("COMPOUND_SHARED_FAMILY");
-      confidence = 0.75;
-    }
-  }
-  return {
-    isCompound: true,
-    confidence,
-    reasons,
-    connector: connectorType,
-    leftPart,
-    rightPart,
-    sharedFamily
-  };
-}
-function parseCompoundMember(text, raw, sharedFamily, inheritedHonorific, locale = "en") {
-  const meta = {
-    raw,
-    normalized: text,
-    confidence: 0.5,
-    reasons: [],
-    locale
-  };
-  if (!text.trim()) {
-    return {
-      kind: "unknown",
-      text,
-      meta
-    };
-  }
-  const parsed = parseMemberTokens(text);
-  const honorific = parsed.honorific || inheritedHonorific;
-  let family = parsed.family;
-  if (!family && sharedFamily) {
-    family = sharedFamily;
-  }
-  if (parsed.family && sharedFamily && parsed.family.toLowerCase() === sharedFamily.toLowerCase()) {
-  } else if (parsed.family && sharedFamily) {
-    family = parsed.family;
-  }
-  return {
-    kind: "person",
-    honorific,
-    given: parsed.given,
-    middle: parsed.middle,
-    family,
-    suffix: parsed.suffix,
-    meta
-  };
-}
-function buildCompoundEntity(result, raw, normalized, locale = "en") {
-  const meta = {
-    raw,
-    normalized,
-    confidence: result.confidence,
-    reasons: result.reasons,
-    locale
-  };
-  const members = [];
-  if (result.leftPart) {
-    const inheritedHonorific = result.pairedHonorifics?.first || result.singularHonorific;
-    const leftText = result.leftPart;
-    const isJustHonorific = inheritedHonorific && leftText.toLowerCase().replace(/\./g, "") === inheritedHonorific.toLowerCase().replace(/\./g, "");
-    const hasOwnHonorific = SINGLE_HONORIFIC_RE.test(leftText);
-    if (isJustHonorific) {
-      members.push({
-        kind: "person",
-        honorific: inheritedHonorific,
-        family: result.sharedFamily,
-        meta: {
-          raw: leftText,
-          normalized: leftText,
-          confidence: 0.5,
-          reasons: [],
-          locale
-        }
-      });
-    } else {
-      members.push(parseCompoundMember(
-        leftText,
-        leftText,
-        result.sharedFamily,
-        hasOwnHonorific ? void 0 : inheritedHonorific,
-        locale
-      ));
-    }
-  }
-  if (result.rightPart) {
-    let rightText = result.rightPart;
-    if (result.sharedFamily) {
-      const familyRegex = new RegExp(`\\s+${escapeRegex(result.sharedFamily)}\\s*$`, "i");
-      rightText = rightText.replace(familyRegex, "").trim() || result.rightPart;
-    }
-    const inheritedHonorific = result.pairedHonorifics?.second || result.singularHonorific;
-    const isJustHonorific = inheritedHonorific && rightText.toLowerCase().replace(/\./g, "") === inheritedHonorific.toLowerCase().replace(/\./g, "");
-    const hasOwnHonorific = SINGLE_HONORIFIC_RE.test(rightText);
-    if (isJustHonorific) {
-      members.push({
-        kind: "person",
-        honorific: inheritedHonorific,
-        family: result.sharedFamily,
-        meta: {
-          raw: result.rightPart,
-          normalized: rightText,
-          confidence: 0.5,
-          reasons: [],
-          locale
-        }
-      });
-    } else {
-      members.push(parseCompoundMember(
-        rightText || result.rightPart,
-        result.rightPart,
-        result.sharedFamily,
-        hasOwnHonorific ? void 0 : inheritedHonorific,
-        locale
-      ));
-    }
-  }
-  return {
-    kind: "compound",
-    connector: result.connector || "unknown",
-    members,
-    sharedFamily: result.sharedFamily,
-    meta
-  };
-}
-function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// src/detectors/family.ts
-var FAMILY_WORD_END_RE = /\b(family|household)\s*$/i;
-var FAMILY_WORD_RE = /\b(family|household)\b/i;
-function hasGivenNameTokens(text) {
-  const tokens = tokenize(text);
-  const familyWordIdx = tokens.findIndex((t) => /^(family|household)$/i.test(t));
-  if (familyWordIdx > 0) {
-    const beforeFamily = tokens.slice(0, familyWordIdx);
-    return beforeFamily.length > 2 && beforeFamily.every(isNameLikeToken);
-  }
-  return false;
-}
-function detectFamily(normalized) {
-  const reasons = [];
-  let confidence = 0.5;
-  let kind = "family";
-  let style = "familyWord";
-  let familyName = normalized;
-  let article;
-  let familyWord;
-  const hasThe = startsWithThe(normalized);
-  if (hasThe) {
-    reasons.push("FAMILY_STARTS_WITH_THE");
-    article = "The";
-  }
-  const withoutThe = hasThe ? stripLeadingThe(normalized) : normalized;
-  const familyWordMatch = withoutThe.match(FAMILY_WORD_END_RE);
-  if (familyWordMatch) {
-    reasons.push("FAMILY_ENDS_WITH_FAMILY");
-    reasons.push("FAMILY_HAS_FAMILY_WORD");
-    confidence = 1;
-    const word = familyWordMatch[1].toLowerCase();
-    kind = word === "household" ? "household" : "family";
-    familyWord = word === "household" ? "Household" : "Family";
-    style = "familyWord";
-    familyName = withoutThe.slice(0, familyWordMatch.index).trim();
-    if (hasGivenNameTokens(withoutThe)) {
-      confidence = 0.75;
-    }
-    return {
-      isFamily: true,
-      confidence,
-      reasons,
-      entity: {
-        kind,
-        article,
-        familyName,
-        style,
-        familyWord
-      }
-    };
-  }
-  if (hasThe && hasPluralSurnameEnding(withoutThe)) {
-    reasons.push("FAMILY_PLURAL_SURNAME");
-    style = "pluralSurname";
-    familyName = withoutThe.trim();
-    confidence = 0.75;
-    if (!FAMILY_WORD_RE.test(normalized)) {
-      reasons.push("AMBIGUOUS_THE_PLURAL");
-      confidence = 0.5;
-    }
-    return {
-      isFamily: true,
-      confidence,
-      reasons,
-      entity: {
-        kind,
-        article,
-        familyName,
-        style
-      }
-    };
-  }
-  if (hasThe) {
-    return { isFamily: false, confidence: 0, reasons: [] };
-  }
-  return { isFamily: false, confidence: 0, reasons: [] };
-}
-function buildFamilyEntity(result, raw, normalized, locale = "en") {
-  const meta = {
-    raw,
-    normalized,
-    confidence: result.confidence,
-    reasons: result.reasons,
-    locale
-  };
-  return {
-    kind: result.entity?.kind || "family",
-    article: result.entity?.article,
-    familyName: result.entity?.familyName || normalized,
-    style: result.entity?.style || "familyWord",
-    familyWord: result.entity?.familyWord,
-    meta
-  };
-}
-
 // src/detectors/person.ts
-var SUFFIX_ALLOW_LIST = /* @__PURE__ */ new Set([
-  "jr",
-  "jr.",
-  "sr",
-  "sr.",
-  "ii",
-  "iii",
-  "iv",
-  "v",
-  "vi",
-  "vii",
-  "viii",
-  "ix",
-  "x",
-  "phd",
-  "ph.d.",
-  "ph.d",
-  "md",
-  "m.d.",
-  "dds",
-  "d.d.s.",
-  "esq",
-  "esq.",
-  "jd",
-  "j.d.",
-  "mba",
-  "m.b.a.",
-  "cpa"
-]);
-var HONORIFIC_RE = /^(mr|mrs|ms|miss|mx|dr|prof|sir|dame|rev|fr|rabbi|imam|pastor|judge|justice|capt|maj|col|gen|adm|sgt|lt)(?:\.\s*|\s+|$)/i;
-function isKnownSuffix(token) {
-  return SUFFIX_ALLOW_LIST.has(token.toLowerCase().replace(/\.$/, ""));
-}
-function looksLikeUnknownPostNominalChunk(value) {
-  const v = value.trim().replace(/^[,;:\s]+/, "").replace(/[,;:\s]+$/, "");
-  if (!v)
-    return false;
-  if (v.length > 18)
-    return false;
-  if (/\d/.test(v))
-    return false;
-  if (/[^\p{L}.\-\s]/u.test(v))
-    return false;
-  if (!/[.]/.test(v) && !/[A-Z]/.test(v))
-    return false;
-  const lettersOnly = v.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[.\-\s]/g, "");
-  if (!/^[A-Za-z]+$/.test(lettersOnly))
-    return false;
-  if (lettersOnly.length < 2 || lettersOnly.length > 10)
-    return false;
-  const upperCount = (lettersOnly.match(/[A-Z]/g) ?? []).length;
-  if (!/[.]/.test(v) && upperCount / lettersOnly.length < 0.7)
-    return false;
-  return true;
-}
 function looksLikeSuffixChunk(value) {
+  if (PERSON_HONORIFIC_RE.test(value.trim()))
+    return false;
   const firstWord = value.trim().split(/\s+/)[0];
-  return isKnownSuffix(firstWord) || looksLikeUnknownPostNominalChunk(value);
+  return looksLikeKnownOrHeuristicSuffix(firstWord) || looksLikeUnknownPostNominalChunk(value);
 }
 function looksLikeForwardNameWithCommaSuffix(parts) {
-  if (parts.length !== 2 || !looksLikeSuffixChunk(parts[1])) {
+  if (parts.length < 2 || !parts.slice(1).every(looksLikeSuffixChunk)) {
     return false;
   }
   const leftTokens = tokenize(parts[0]);
-  return leftTokens.length >= 2 && leftTokens.every(isNameLikeToken);
+  return leftTokens.length >= 2 && leftTokens.every((t) => isNameLikeToken(t) || isParticle(t));
 }
 function makeWarning(code, message, token, index) {
   return { code, message, token, index };
@@ -2021,19 +1834,9 @@ function findParticleSurnameStart(tokens) {
   return start;
 }
 function tryParseReversed(normalized, options = {}) {
-  let text = normalized;
-  let nickname;
-  const quoteMatch = text.match(/[""']([^""']+)[""']/);
-  if (quoteMatch) {
-    nickname = quoteMatch[1].trim();
-    text = text.replace(quoteMatch[0], " ").replace(/\s+/g, " ").trim();
-  }
-  let fullGiven;
-  const parenMatch = text.match(/\s*\(([^)]+)\)\s*/);
-  if (parenMatch) {
-    fullGiven = parenMatch[1].trim();
-    text = text.replace(parenMatch[0], " ").trim();
-  }
+  const components = {};
+  const text = extractNickname(normalized, components);
+  const { nickname, fullGiven, pronouns, annotations } = components;
   const parts = text.split(",").map((p) => p.trim()).filter(Boolean);
   if (parts.length < 2 || parts.length > 4) {
     return null;
@@ -2043,11 +1846,14 @@ function tryParseReversed(normalized, options = {}) {
   }
   const reasons = [];
   const familyPart = parts[0];
-  if (!familyPart || !isNameLikeToken(familyPart.split(/\s+/)[0])) {
+  if (!familyPart || !tokenize(familyPart).every((t) => isNameLikeToken(t) || isParticle(t))) {
     return null;
   }
   const givenPart = parts[1];
-  const givenTokens = tokenize(givenPart);
+  const givenTokens = extractPrefixes(tokenize(givenPart), components);
+  const honorific = components.prefix;
+  if (honorific)
+    reasons.push("PERSON_HAS_HONORIFIC");
   if (givenTokens.length === 0 || !isNameLikeToken(givenTokens[0])) {
     return null;
   }
@@ -2055,7 +1861,7 @@ function tryParseReversed(normalized, options = {}) {
   const remainingParts = parts.slice(2);
   for (const part of remainingParts) {
     const firstWord = part.split(/\s+/)[0];
-    if (isKnownSuffix(firstWord) || looksLikeUnknownPostNominalChunk(part)) {
+    if (looksLikeKnownOrHeuristicSuffix(firstWord) || looksLikeUnknownPostNominalChunk(part)) {
       suffix = suffix ? `${suffix}, ${part}` : part;
       reasons.push("PERSON_HAS_SUFFIX");
     } else {
@@ -2071,6 +1877,7 @@ function tryParseReversed(normalized, options = {}) {
   const confidence = suffix ? 1 : 0.75;
   const additionalGiven = middle;
   const tokens = buildPersonTokens({
+    honorific,
     given,
     additionalGiven,
     family,
@@ -2089,8 +1896,11 @@ function tryParseReversed(normalized, options = {}) {
     reasons,
     entity: {
       kind: "person",
+      honorific,
       given,
       fullGiven,
+      pronouns,
+      annotations,
       middle: additionalGiven,
       additionalGiven,
       family,
@@ -2125,54 +1935,22 @@ function parseStandardFormat(normalized, options = {}) {
   let parseConfidence = 0.55;
   let formatConfidence = 1;
   const parseWarnings = [];
-  let text = normalized;
-  let honorific;
-  let nickname;
-  let suffix;
-  const honorificMatch = text.match(HONORIFIC_RE);
-  if (honorificMatch) {
-    honorific = honorificMatch[0].trim();
-    text = text.slice(honorificMatch[0].length).trim();
+  const components = {};
+  let text = extractNickname(normalized, components);
+  text = extractSuffixes(text, components);
+  const tokens = extractPrefixes(tokenize(text), components);
+  const { prefix: honorific, nickname, suffix, fullGiven, pronouns, annotations } = components;
+  if (honorific) {
     reasons.push("PERSON_HAS_HONORIFIC");
     confidence = 0.75;
   }
-  let fullGiven;
-  const parenResult = extractParenContent(text);
-  if (parenResult) {
-    fullGiven = parenResult.paren;
-    text = parenResult.main;
+  if (suffix) {
+    reasons.push("PERSON_HAS_SUFFIX");
+    confidence = 0.75;
+  }
+  if (fullGiven || pronouns || annotations?.length)
     reasons.push("HAS_PAREN_ANNOTATION");
-  }
-  const quoteMatch = text.match(/[""']([^""']+)[""']/);
-  if (quoteMatch) {
-    nickname = quoteMatch[1].trim();
-    text = text.replace(quoteMatch[0], " ").replace(/\s+/g, " ").trim();
-  }
-  const commaIdx = text.lastIndexOf(",");
-  if (commaIdx > 0) {
-    const afterComma = text.slice(commaIdx + 1).trim();
-    const firstWord = afterComma.split(/\s+/)[0];
-    if (isKnownSuffix(firstWord) || looksLikeUnknownPostNominalChunk(afterComma)) {
-      suffix = afterComma;
-      text = text.slice(0, commaIdx).trim();
-      reasons.push("PERSON_HAS_SUFFIX");
-      confidence = Math.max(confidence, 0.75);
-    }
-  }
-  const tokens = tokenize(text);
-  while (tokens.length > 1) {
-    const lastToken = tokens[tokens.length - 1];
-    if (isKnownSuffix(lastToken)) {
-      suffix = suffix ? `${lastToken}, ${suffix}` : lastToken;
-      tokens.pop();
-      if (!reasons.includes("PERSON_HAS_SUFFIX")) {
-        reasons.push("PERSON_HAS_SUFFIX");
-      }
-    } else {
-      break;
-    }
-  }
-  if (tokens.length === 0) {
+  if (tokens.length === 0 || tokens.length === 1 && PERSON_HONORIFIC_RE.test(tokens[0])) {
     return { isPerson: false, confidence: 0, reasons: [] };
   }
   reasons.push("PERSON_STANDARD_FORMAT");
@@ -2190,12 +1968,26 @@ function parseStandardFormat(normalized, options = {}) {
   } else {
     given = tokens[0];
     const particleStart = findParticleSurnameStart(tokens);
-    if (particleStart !== null) {
+    if (options.inputOrder === "family-given") {
+      family = tokens[0];
+      given = tokens[1];
+      additionalGiven = tokens.slice(2).join(" ") || void 0;
+      middle = additionalGiven;
+      parseConfidence = 1;
+    } else if (particleStart !== null) {
       family = tokens.slice(particleStart).join(" ");
       if (particleStart > 1) {
         additionalGiven = tokens.slice(1, particleStart).join(" ");
         middle = additionalGiven;
       }
+      parseConfidence = 0.9;
+    } else if (tokens.length === 2) {
+      family = tokens[1];
+      parseConfidence = 0.9;
+    } else if (tokens.slice(1, -1).every((token) => /^\p{Lu}\.$/u.test(token))) {
+      additionalGiven = tokens.slice(1, -1).join(" ");
+      middle = additionalGiven;
+      family = tokens[tokens.length - 1];
       parseConfidence = 0.9;
     } else if (tokens.length === 3) {
       const interior = tokens[1];
@@ -2342,6 +2134,8 @@ function parseStandardFormat(normalized, options = {}) {
       honorific,
       given,
       fullGiven,
+      pronouns,
+      annotations,
       middle,
       additionalGiven,
       family,
@@ -2357,6 +2151,34 @@ function parseStandardFormat(normalized, options = {}) {
   };
 }
 function detectPerson(normalized, options = {}) {
+  if (options.personParts) {
+    const given = options.personParts.given?.normalize("NFC").trim() || void 0;
+    const additionalGiven = options.personParts.additionalGiven?.normalize("NFC").trim() || void 0;
+    const family = options.personParts.family?.normalize("NFC").trim() || void 0;
+    if (!given && !family)
+      throw new Error("personParts requires a non-empty given or family name.");
+    const base = tryParseReversed(normalized) ?? parseStandardFormat(normalized);
+    const entity = {
+      ...base.entity,
+      kind: "person",
+      given,
+      middle: additionalGiven,
+      additionalGiven,
+      family,
+      familyParts: familyPartsFrom(family),
+      particles: family ? extractParticles(tokenize(family)) : void 0,
+      alternatives: void 0,
+      givenNameEvidence: void 0
+    };
+    entity.tokens = buildPersonTokens(entity);
+    return {
+      isPerson: true,
+      confidence: 1,
+      confidenceDetail: { kind: 1, parse: 1, format: 1 },
+      reasons: base.reasons,
+      entity
+    };
+  }
   const reversedResult = tryParseReversed(normalized, options);
   if (reversedResult) {
     return reversedResult;
@@ -2380,6 +2202,8 @@ function buildPersonEntity(result, raw, normalized, locale = "en") {
     honorific: result.entity?.honorific,
     given: result.entity?.given,
     fullGiven: result.entity?.fullGiven,
+    pronouns: result.entity?.pronouns,
+    annotations: result.entity?.annotations,
     middle: result.entity?.middle,
     additionalGiven: result.entity?.additionalGiven,
     family: result.entity?.family,
@@ -2395,17 +2219,489 @@ function buildPersonEntity(result, raw, normalized, locale = "en") {
   };
 }
 
+// src/delimiters.ts
+function scanDelimiters(text) {
+  const protectedAt = [];
+  const warnings = [];
+  const stack = [];
+  let quote;
+  const warn = (index) => warnings.push({
+    code: "MALFORMED_RECIPIENT",
+    message: "Unmatched or misplaced delimiter; review the original input.",
+    token: text[index],
+    index
+  });
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    protectedAt[i] = !!quote || stack.length > 0;
+    if (quote) {
+      protectedAt[i] = true;
+      if (char === "\\" && i + 1 < text.length) {
+        protectedAt[++i] = true;
+      } else if (char === quote.close && (!quote.single || !/[\p{L}\p{M}]/u.test(text[i + 1] ?? ""))) {
+        quote = void 0;
+      }
+      continue;
+    }
+    if (char === "\u201D") {
+      protectedAt[i] = true;
+      warn(i);
+      continue;
+    }
+    const single = char === "'" || char === "\u2018";
+    const opensQuote = char === '"' || char === "\u201C" || single && (i === 0 || /[\s,;(<]/.test(text[i - 1])) && !/^[^\s<>]*@/.test(text.slice(i));
+    if (opensQuote && (!single || stack[stack.length - 1]?.close !== ">")) {
+      quote = { close: char === "\u201C" ? "\u201D" : char === "\u2018" ? "\u2019" : char, index: i, single };
+      protectedAt[i] = true;
+      continue;
+    }
+    const close = char === "(" ? ")" : char === "[" ? "]" : char === "<" ? ">" : void 0;
+    if (close) {
+      stack.push({ close, index: i });
+      protectedAt[i] = true;
+    } else if (char === ")" || char === "]" || char === ">") {
+      protectedAt[i] = true;
+      if (stack[stack.length - 1]?.close === char)
+        stack.pop();
+      else
+        warn(i);
+    }
+  }
+  if (quote)
+    warn(quote.index);
+  for (const item of stack)
+    warn(item.index);
+  return { protectedAt, warnings };
+}
+
+// src/detectors/compound.ts
+var PAIRED_HONORIFIC_PATTERNS = [
+  { pattern: /^mr\.?\s*[&+]\s*mrs\.?/i, first: "Mr.", second: "Mrs." },
+  { pattern: /^mr\.?\s+and\s+mrs\.?/i, first: "Mr.", second: "Mrs." },
+  { pattern: /^mr\.?\s*[&+]\s*ms\.?/i, first: "Mr.", second: "Ms." },
+  { pattern: /^mr\.?\s+and\s+ms\.?/i, first: "Mr.", second: "Ms." },
+  { pattern: /^mr\.?\s*[&+]\s*mr\.?/i, first: "Mr.", second: "Mr." },
+  { pattern: /^mr\.?\s+and\s+mr\.?/i, first: "Mr.", second: "Mr." },
+  { pattern: /^mrs\.?\s*[&+]\s*mrs\.?/i, first: "Mrs.", second: "Mrs." },
+  { pattern: /^mrs\.?\s+and\s+mrs\.?/i, first: "Mrs.", second: "Mrs." },
+  { pattern: /^ms\.?\s*[&+]\s*ms\.?/i, first: "Ms.", second: "Ms." },
+  { pattern: /^ms\.?\s+and\s+ms\.?/i, first: "Ms.", second: "Ms." },
+  { pattern: /^dr\.?\s*[&+]\s*mrs\.?/i, first: "Dr.", second: "Mrs." },
+  { pattern: /^dr\.?\s+and\s+mrs\.?/i, first: "Dr.", second: "Mrs." },
+  { pattern: /^dr\.?\s*[&+]\s*mr\.?/i, first: "Dr.", second: "Mr." },
+  { pattern: /^dr\.?\s+and\s+mr\.?/i, first: "Dr.", second: "Mr." },
+  { pattern: /^dr\.?\s*[&+]\s*ms\.?/i, first: "Dr.", second: "Ms." },
+  { pattern: /^dr\.?\s+and\s+ms\.?/i, first: "Dr.", second: "Ms." },
+  { pattern: /^dr\.?\s*[&+]\s*dr\.?/i, first: "Dr.", second: "Dr." },
+  { pattern: /^dr\.?\s+and\s+dr\.?/i, first: "Dr.", second: "Dr." }
+];
+var PLURAL_HONORIFICS = {
+  "drs": "Dr.",
+  "drs.": "Dr.",
+  "doctors": "Dr.",
+  "messrs": "Mr.",
+  "messrs.": "Mr.",
+  "messieurs": "Mr.",
+  "mmes": "Mrs.",
+  "mmes.": "Mrs.",
+  "mesdames": "Mrs.",
+  "profs": "Prof.",
+  "profs.": "Prof.",
+  "professors": "Prof.",
+  "revs": "Rev.",
+  "revs.": "Rev.",
+  "reverends": "Rev."
+};
+var SINGLE_HONORIFIC_RE = PERSON_HONORIFIC_RE;
+function getConnectorType(connector) {
+  const lower = connector.toLowerCase().trim();
+  if (lower === "&")
+    return "&";
+  if (lower === "and")
+    return "and";
+  if (lower === "+")
+    return "+";
+  if (lower === "et")
+    return "et";
+  return "unknown";
+}
+function detectPairedHonorifics(text) {
+  for (const pair of PAIRED_HONORIFIC_PATTERNS) {
+    if (pair.pattern.test(text)) {
+      return pair;
+    }
+  }
+  return null;
+}
+function detectPluralHonorific(text) {
+  const tokens = tokenize(text);
+  if (tokens.length === 0)
+    return null;
+  const firstToken = tokens[0].toLowerCase();
+  const singular = Object.prototype.hasOwnProperty.call(PLURAL_HONORIFICS, firstToken) ? PLURAL_HONORIFICS[firstToken] : void 0;
+  if (singular) {
+    const remainder = tokens.slice(1).join(" ");
+    return { plural: tokens[0], singular, remainder };
+  }
+  return null;
+}
+function parseMemberTokens(text) {
+  const honorific = text.match(SINGLE_HONORIFIC_RE);
+  if (honorific && honorific[0].length === text.length) {
+    return { honorific: text.trim(), raw: text };
+  }
+  const parsed = detectPerson(text).entity;
+  return { ...parsed, raw: text };
+}
+function connectorMatches(text) {
+  const { protectedAt } = scanDelimiters(text);
+  return [...text.matchAll(/(?:^|\s)(&|and|\+|et|;|\||\/)(?=\s|$)/gi)].filter((match) => !protectedAt[match.index + match[0].search(/\S/)]);
+}
+function splitMembers(text) {
+  const matches = connectorMatches(text);
+  const parts = [];
+  let start = 0;
+  for (const match of matches) {
+    parts.push(text.slice(start, match.index).trim());
+    start = match.index + match[0].length;
+  }
+  parts.push(text.slice(start).trim());
+  return parts;
+}
+function detectMembers(text, honorific) {
+  const matches = connectorMatches(text);
+  const names = splitMembers(text);
+  if (!matches.length || names.some((name) => !tokenize(name).some(isNameLikeToken))) {
+    return { isCompound: false, confidence: 0, reasons: [] };
+  }
+  const parts = names.map((name) => honorific ? honorific + " " + name : name);
+  const parsed = parts.map(parseMemberTokens);
+  const families = [...new Set(parsed.map((p) => p.family?.toLowerCase()).filter(Boolean))];
+  const sharedFamily = families.length === 1 && (parsed[parsed.length - 1].family || parsed[0].reversed) ? parsed.find((p) => p.family)?.family : void 0;
+  return {
+    isCompound: true,
+    confidence: sharedFamily ? 1 : 0.75,
+    connector: getConnectorType(matches[0][1]),
+    parts,
+    sharedFamily,
+    reasons: ["COMPOUND_CONNECTOR", ...sharedFamily ? ["COMPOUND_SHARED_FAMILY"] : []]
+  };
+}
+function detectCompound(normalized) {
+  const reasons = [];
+  const pairedMatch = detectPairedHonorifics(normalized);
+  if (pairedMatch) {
+    const remainder = normalized.replace(pairedMatch.pattern, "").trim();
+    const tokens = tokenize(remainder);
+    reasons.push("COMPOUND_CONNECTOR");
+    reasons.push("COMPOUND_PAIRED_HONORIFIC");
+    if (tokens.length === 1 && isNameLikeToken(tokens[0])) {
+      reasons.push("COMPOUND_SHARED_FAMILY");
+      return {
+        isCompound: true,
+        confidence: 0.75,
+        reasons,
+        connector: "&",
+        leftPart: pairedMatch.first,
+        rightPart: pairedMatch.second,
+        sharedFamily: tokens[0],
+        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
+      };
+    }
+    if (tokens.length === 2 && isNameLikeToken(tokens[0]) && isNameLikeToken(tokens[1])) {
+      reasons.push("COMPOUND_SHARED_FAMILY");
+      return {
+        isCompound: true,
+        confidence: 1,
+        reasons,
+        connector: "&",
+        leftPart: `${pairedMatch.first} ${tokens[0]}`,
+        rightPart: pairedMatch.second,
+        sharedFamily: tokens[1],
+        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
+      };
+    }
+    const innerConnectorMatch = connectorMatches(remainder)[0];
+    if (innerConnectorMatch) {
+      const connectorIdx = innerConnectorMatch.index;
+      const fullMatch = innerConnectorMatch[0];
+      const connector = innerConnectorMatch[1] || innerConnectorMatch[2];
+      const leftName = remainder.slice(0, connectorIdx).trim();
+      const rightName = remainder.slice(connectorIdx + fullMatch.length).trim();
+      if (leftName && rightName) {
+        const sharedFamily = detectMembers(remainder).sharedFamily;
+        if (sharedFamily)
+          reasons.push("COMPOUND_SHARED_FAMILY");
+        return {
+          isCompound: true,
+          confidence: sharedFamily ? 1 : 0.75,
+          reasons,
+          connector: getConnectorType(connector),
+          leftPart: `${pairedMatch.first} ${leftName}`.trim(),
+          rightPart: `${pairedMatch.second} ${rightName}`.trim(),
+          parts: splitMembers(remainder).map((name, index) => index === 0 ? pairedMatch.first + " " + name : index === 1 ? pairedMatch.second + " " + name : name),
+          sharedFamily,
+          pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
+        };
+      }
+    }
+    if (remainder) {
+      reasons.push("COMPOUND_SHARED_FAMILY");
+      return {
+        isCompound: true,
+        confidence: 0.75,
+        reasons,
+        connector: "&",
+        leftPart: pairedMatch.first,
+        rightPart: pairedMatch.second,
+        sharedFamily: remainder,
+        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
+      };
+    }
+  }
+  const pluralMatch = detectPluralHonorific(normalized);
+  if (pluralMatch) {
+    const result = detectMembers(pluralMatch.remainder, pluralMatch.singular);
+    if (result.isCompound) {
+      result.reasons.push("COMPOUND_PLURAL_HONORIFIC");
+      return { ...result, pluralHonorific: pluralMatch.plural, singularHonorific: pluralMatch.singular };
+    }
+  }
+  return detectMembers(normalized);
+}
+function parseCompoundMember(text, raw, sharedFamily, inheritedHonorific, locale = "en") {
+  const meta = {
+    raw,
+    normalized: text,
+    confidence: 0.5,
+    reasons: [],
+    locale
+  };
+  if (!text.trim()) {
+    return {
+      kind: "unknown",
+      text,
+      meta
+    };
+  }
+  const parsed = parseMemberTokens(text);
+  const honorific = parsed.honorific || inheritedHonorific;
+  let family = parsed.family;
+  if (!family && sharedFamily) {
+    family = sharedFamily;
+  }
+  if (parsed.family && sharedFamily && parsed.family.toLowerCase() === sharedFamily.toLowerCase()) {
+  } else if (parsed.family && sharedFamily) {
+    family = parsed.family;
+  }
+  return {
+    kind: "person",
+    honorific,
+    given: parsed.given,
+    middle: parsed.middle,
+    additionalGiven: parsed.middle,
+    fullGiven: parsed.fullGiven,
+    pronouns: parsed.pronouns,
+    annotations: parsed.annotations,
+    nickname: parsed.nickname,
+    particles: parsed.particles,
+    reversed: parsed.reversed,
+    family,
+    familyParts: family?.split(/\s+/),
+    suffix: parsed.suffix,
+    meta
+  };
+}
+function buildCompoundEntity(result, raw, normalized, locale = "en") {
+  const meta = {
+    raw,
+    normalized,
+    confidence: result.confidence,
+    reasons: result.reasons,
+    locale
+  };
+  if (result.parts) {
+    return {
+      kind: "compound",
+      connector: result.connector || "unknown",
+      sharedFamily: result.sharedFamily,
+      members: result.parts.map((text) => parseCompoundMember(text, text, result.sharedFamily, void 0, locale)),
+      meta
+    };
+  }
+  const members = [];
+  if (result.leftPart) {
+    const inheritedHonorific = result.pairedHonorifics?.first || result.singularHonorific;
+    const leftText = result.leftPart;
+    const isJustHonorific = inheritedHonorific && leftText.toLowerCase().replace(/\./g, "") === inheritedHonorific.toLowerCase().replace(/\./g, "");
+    const hasOwnHonorific = SINGLE_HONORIFIC_RE.test(leftText);
+    if (isJustHonorific) {
+      members.push({
+        kind: "person",
+        honorific: inheritedHonorific,
+        family: result.sharedFamily,
+        meta: {
+          raw: leftText,
+          normalized: leftText,
+          confidence: 0.5,
+          reasons: [],
+          locale
+        }
+      });
+    } else {
+      members.push(parseCompoundMember(
+        leftText,
+        leftText,
+        result.sharedFamily,
+        hasOwnHonorific ? void 0 : inheritedHonorific,
+        locale
+      ));
+    }
+  }
+  if (result.rightPart) {
+    const rightText = result.rightPart;
+    const inheritedHonorific = result.pairedHonorifics?.second || result.singularHonorific;
+    const isJustHonorific = inheritedHonorific && rightText.toLowerCase().replace(/\./g, "") === inheritedHonorific.toLowerCase().replace(/\./g, "");
+    const hasOwnHonorific = SINGLE_HONORIFIC_RE.test(rightText);
+    if (isJustHonorific) {
+      members.push({
+        kind: "person",
+        honorific: inheritedHonorific,
+        family: result.sharedFamily,
+        meta: {
+          raw: result.rightPart,
+          normalized: rightText,
+          confidence: 0.5,
+          reasons: [],
+          locale
+        }
+      });
+    } else {
+      members.push(parseCompoundMember(
+        rightText || result.rightPart,
+        result.rightPart,
+        result.sharedFamily,
+        hasOwnHonorific ? void 0 : inheritedHonorific,
+        locale
+      ));
+    }
+  }
+  return {
+    kind: "compound",
+    connector: result.connector || "unknown",
+    members,
+    sharedFamily: result.sharedFamily,
+    meta
+  };
+}
+
+// src/detectors/family.ts
+var FAMILY_WORD_END_RE = /\b(family|household)\s*$/i;
+var FAMILY_WORD_RE = /\b(family|household)\b/i;
+function hasGivenNameTokens(text) {
+  const tokens = tokenize(text);
+  const familyWordIdx = tokens.findIndex((t) => /^(family|household)$/i.test(t));
+  if (familyWordIdx > 0) {
+    const beforeFamily = tokens.slice(0, familyWordIdx);
+    return beforeFamily.length > 2 && beforeFamily.every(isNameLikeToken);
+  }
+  return false;
+}
+function detectFamily(normalized) {
+  const reasons = [];
+  let confidence = 0.5;
+  let kind = "family";
+  let style = "familyWord";
+  let familyName = normalized;
+  let article;
+  let familyWord;
+  const hasThe = startsWithThe(normalized);
+  if (hasThe) {
+    reasons.push("FAMILY_STARTS_WITH_THE");
+    article = "The";
+  }
+  const withoutThe = hasThe ? stripLeadingThe(normalized) : normalized;
+  const familyWordMatch = withoutThe.match(FAMILY_WORD_END_RE);
+  if (familyWordMatch) {
+    reasons.push("FAMILY_ENDS_WITH_FAMILY");
+    reasons.push("FAMILY_HAS_FAMILY_WORD");
+    confidence = 1;
+    const word = familyWordMatch[1].toLowerCase();
+    kind = word === "household" ? "household" : "family";
+    familyWord = word === "household" ? "Household" : "Family";
+    style = "familyWord";
+    familyName = withoutThe.slice(0, familyWordMatch.index).trim();
+    if (hasGivenNameTokens(withoutThe)) {
+      confidence = 0.75;
+    }
+    return {
+      isFamily: true,
+      confidence,
+      reasons,
+      entity: {
+        kind,
+        article,
+        familyName,
+        style,
+        familyWord
+      }
+    };
+  }
+  if (hasThe && hasPluralSurnameEnding(withoutThe)) {
+    reasons.push("FAMILY_PLURAL_SURNAME");
+    style = "pluralSurname";
+    familyName = withoutThe.trim();
+    confidence = 0.75;
+    if (!FAMILY_WORD_RE.test(normalized)) {
+      reasons.push("AMBIGUOUS_THE_PLURAL");
+      confidence = 0.5;
+    }
+    return {
+      isFamily: true,
+      confidence,
+      reasons,
+      entity: {
+        kind,
+        article,
+        familyName,
+        style
+      }
+    };
+  }
+  if (hasThe) {
+    return { isFamily: false, confidence: 0, reasons: [] };
+  }
+  return { isFamily: false, confidence: 0, reasons: [] };
+}
+function buildFamilyEntity(result, raw, normalized, locale = "en") {
+  const meta = {
+    raw,
+    normalized,
+    confidence: result.confidence,
+    reasons: result.reasons,
+    locale
+  };
+  return {
+    kind: result.entity?.kind || "family",
+    article: result.entity?.article,
+    familyName: result.entity?.familyName || normalized,
+    style: result.entity?.style || "familyWord",
+    familyWord: result.entity?.familyWord,
+    meta
+  };
+}
+
 // src/classifier.ts
 function classifyName(input, options = {}) {
   const raw = input;
   const locale = options.locale ?? "en";
   if (!input || typeof input !== "string" || !input.trim()) {
-    return buildUnknown("", "", locale, [], "person");
+    return applyStrict(buildUnknown(typeof input === "string" ? input : "", "", locale, [], "person"), options);
   }
   let normalized = normalizeInput(input);
   const reasons = [];
   const angleBracketResult = extractAngleBrackets(normalized);
-  if (angleBracketResult) {
+  if (angleBracketResult && hasAtSymbol(angleBracketResult.bracket)) {
     normalized = angleBracketResult.display || normalized;
     if (hasAtSymbol(angleBracketResult.bracket)) {
       reasons.push("HAS_EMAIL_OR_HANDLE");
@@ -2417,6 +2713,9 @@ function classifyName(input, options = {}) {
   }
   if (isAllCaps(normalized)) {
     reasons.push("HAS_ALLCAPS");
+  }
+  if (options.personParts) {
+    return applyStrict(buildPersonEntity(detectPerson(normalized, options), raw, normalized, locale), options);
   }
   const orgResult = detectOrganization(normalized, raw);
   if (orgResult.isOrg) {
@@ -2465,6 +2764,14 @@ function buildUnknown(raw, normalized, locale, reasons, guess) {
   };
 }
 function applyStrict(entity, options) {
+  if (entity.kind === "person" && options.validation && options.validation !== "none" && !/\p{L}/u.test([entity.given, entity.additionalGiven, entity.family].filter(Boolean).join(" "))) {
+    const warning = { code: "INVALID_NAME", message: "Name text contains no Unicode letters." };
+    entity.meta.warnings = [...entity.meta.warnings ?? [], warning.message];
+    entity.meta.warningCodes = [...entity.meta.warningCodes ?? [], warning.code];
+    entity.meta.warningDetails = [...entity.meta.warningDetails ?? [], warning];
+    if (options.validation === "reject")
+      return { kind: "rejected", rejectedAs: "person", meta: entity.meta };
+  }
   if (options.strictKind === "person" && entity.kind !== "person") {
     const meta = {
       ...entity.meta,
@@ -2514,7 +2821,7 @@ function parsePersonName(fullName) {
       return legacy;
     }
   }
-  let text = fullName.trim();
+  let text = isPerson(classified) ? classified.meta.normalized : normalizeInput(fullName);
   const result = {};
   text = extractNickname(text, result);
   text = extractSuffixes(text, result);
@@ -2534,106 +2841,6 @@ function finalizeParsedName(result) {
   derivePreferredGiven(result);
   deriveSortHelpers(result);
   return result;
-}
-function extractNickname(text, result) {
-  let workingText = text;
-  const quoteMatch = workingText.match(/["']([^"']+)["']/);
-  if (quoteMatch) {
-    result.nickname = quoteMatch[1].trim();
-    workingText = workingText.replace(quoteMatch[0], " ").replace(/\s+/g, " ").trim();
-  }
-  const parenMatch = workingText.match(/[\(\[]([^)\]]+)[\)\]]/);
-  if (parenMatch) {
-    result.fullGiven = parenMatch[1].trim();
-    workingText = workingText.replace(parenMatch[0], " ").replace(/\s+/g, " ").trim();
-  }
-  return workingText;
-}
-function extractSuffixes(text, result) {
-  let workingText = text;
-  const suffixesFound = [];
-  const looksLikeKnownOrHeuristicSuffix = (value) => {
-    const tokens = buildAffixTokens(value, "suffix");
-    return !!tokens && tokens.length > 0 && tokens.some((t) => t.type !== "other");
-  };
-  const looksLikeUnknownPostNominalChunk2 = (value) => {
-    const v = value.trim().replace(/^[,;:\s]+/, "").replace(/[,;:\s]+$/, "");
-    if (!v)
-      return false;
-    if (v.length > 18)
-      return false;
-    if (/\d/.test(v))
-      return false;
-    if (/[^\p{L}.\-\s]/u.test(v))
-      return false;
-    if (!/[.]/.test(v) && !/[A-Z]/.test(v))
-      return false;
-    const lettersOnly = v.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[.\-\s]/g, "");
-    if (!/^[A-Za-z]+$/.test(lettersOnly))
-      return false;
-    if (lettersOnly.length < 2 || lettersOnly.length > 10)
-      return false;
-    const upperCount = (lettersOnly.match(/[A-Z]/g) ?? []).length;
-    if (!/[.]/.test(v) && upperCount / lettersOnly.length < 0.7)
-      return false;
-    return true;
-  };
-  const parts = workingText.split(",");
-  while (parts.length > 1) {
-    const lastPart = parts[parts.length - 1].trim();
-    const firstWordOfLast = lastPart.split(/\s+/)[0];
-    if (looksLikeKnownOrHeuristicSuffix(firstWordOfLast) || looksLikeKnownOrHeuristicSuffix(lastPart) || looksLikeUnknownPostNominalChunk2(lastPart) || /queen|king|consort/i.test(lastPart)) {
-      suffixesFound.unshift(lastPart);
-      parts.pop();
-    } else {
-      break;
-    }
-  }
-  workingText = parts.join(",").trim();
-  const spaceParts = workingText.split(/\s+/);
-  const spaceSuffixes = [];
-  while (spaceParts.length > 1) {
-    const lastWord = spaceParts[spaceParts.length - 1];
-    const cleanWord = lastWord.replace(/[,]$/, "");
-    if (looksLikeKnownOrHeuristicSuffix(cleanWord)) {
-      spaceSuffixes.unshift(lastWord);
-      spaceParts.pop();
-    } else {
-      break;
-    }
-  }
-  const allSuffixes = [...spaceSuffixes, ...suffixesFound];
-  if (allSuffixes.length > 0) {
-    result.suffix = allSuffixes.join(", ");
-    workingText = spaceParts.join(" ").trim();
-  }
-  return workingText;
-}
-function extractPrefixes(parts, result) {
-  const prefixesFound = [];
-  const looksLikePrefix = (value) => {
-    const tokens = buildAffixTokens(value, "prefix");
-    return !!tokens && tokens.length > 0 && tokens.every((t) => t.type !== "other");
-  };
-  while (parts.length > 1) {
-    let matchFound = false;
-    for (let len = Math.min(parts.length - 1, 5); len >= 1; len--) {
-      const candidate = parts.slice(0, len).join(" ");
-      if (looksLikePrefix(candidate)) {
-        prefixesFound.push(candidate);
-        parts.splice(0, len);
-        matchFound = true;
-        break;
-      }
-    }
-    if (!matchFound) {
-      break;
-    }
-  }
-  if (prefixesFound.length > 0) {
-    result.prefix = prefixesFound.join(" ");
-  }
-  return parts;
 }
 function assignNameParts(parts, result) {
   if (parts.length === 0)
@@ -2762,6 +2969,10 @@ function entityToLegacy(entity) {
     result.first = person.given;
   if (person.fullGiven)
     result.fullGiven = person.fullGiven;
+  if (person.pronouns)
+    result.pronouns = person.pronouns;
+  if (person.annotations)
+    result.annotations = person.annotations;
   if (person.middle)
     result.middle = person.middle;
   if (person.additionalGiven)
@@ -2783,173 +2994,97 @@ function entityToLegacy(entity) {
 }
 
 // src/email-extractor.ts
-var EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
-var ANGLE_BRACKET_RE = /^(.*?)\s*<([^>]+)>\s*$/;
-var PAREN_EMAIL_RE = /^([^(]+)\s*\(([^)]+)\)\s*$/;
-var MAILTO_RE = /\[mailto:([^\]]+)\]/i;
-var SMTP_RE = /<SMTP:([^>]+)>/i;
-var X500_RE = /\/O=[^/]+\/.*\/CN=([^/\s]+)/i;
-function normalizeEmail(email) {
-  return email.toLowerCase().replace(/^mailto:/i, "").replace(/^smtp:/i, "").trim();
+var MAILBOX_RE = /^(?:[\p{L}\p{M}\p{N}!#$%&'*+/=?^_\x60{|}~-]+(?:\.[\p{L}\p{M}\p{N}!#$%&'*+/=?^_\x60{|}~-]+)*|"(?:[^"\\\r\n]|\\[^\r\n])+")@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])$/u;
+var CANDIDATE_RE = /"(?:[^"\\\r\n]|\\[^\r\n])+"@[^\s<>()[\]]+|[^\s<>()[\]]+@[^\s<>()[\]]+/g;
+function isMailbox(address) {
+  if (!MAILBOX_RE.test(address))
+    return false;
+  const domain = address.slice(address.lastIndexOf("@") + 1);
+  return domain.length <= 253 && domain.split(".").every((label) => label.length <= 63);
+}
+function unquoteDisplay(display) {
+  const result = display.trim();
+  const pairs = { '"': '"', "'": "'", "\u201C": "\u201D", "\u2018": "\u2019" };
+  if (result.length >= 2 && pairs[result[0]] === result[result.length - 1]) {
+    return result.slice(1, -1).replace(/\\(.)/g, "$1").trim();
+  }
+  return result;
+}
+function mailboxFromRaw(raw) {
+  let address = raw.trim();
+  if (/^mailto:/i.test(address)) {
+    try {
+      address = decodeURIComponent(address.slice(7).split("?")[0]);
+    } catch {
+      return null;
+    }
+  } else {
+    address = address.replace(/^smtp:/i, "");
+  }
+  return isMailbox(address) ? address : null;
+}
+function fromAddress(display, raw) {
+  const address = mailboxFromRaw(raw);
+  const displayName = unquoteDisplay(display);
+  if (!address || displayName === display.trim() && hasEmail(display))
+    return null;
+  return { displayName, email: address.toLowerCase(), addressRaw: raw };
 }
 function extractEmail(text) {
   const trimmed = text.trim();
-  if (!trimmed) {
+  if (!trimmed)
     return null;
+  const angle = trimmed.match(/^([^<>]*?)\s*<([^<>]+)>\s*$/);
+  if (angle)
+    return fromAddress(angle[1], angle[2].trim());
+  if (/[<>]/.test(trimmed))
+    return null;
+  const mailto = trimmed.match(/^(.*?)\s*\[(mailto:[^\]]+)\]\s*$/i);
+  if (mailto) {
+    const result = fromAddress(mailto[1], mailto[2]);
+    return result ? { ...result, addressRaw: "[" + mailto[2] + "]" } : null;
   }
-  const angleMatch = trimmed.match(ANGLE_BRACKET_RE);
-  if (angleMatch) {
-    const display = angleMatch[1].trim();
-    const bracket = angleMatch[2].trim();
-    if (EMAIL_RE.test(bracket)) {
-      return {
-        displayName: unquoteDisplay(display),
-        email: normalizeEmail(bracket),
-        addressRaw: bracket
-      };
-    }
-    const smtpMatch2 = bracket.match(/^SMTP:(.+)$/i);
-    if (smtpMatch2) {
-      return {
-        displayName: unquoteDisplay(display),
-        email: normalizeEmail(smtpMatch2[1]),
-        addressRaw: bracket
-      };
-    }
-    const x500Match = bracket.match(X500_RE);
-    if (x500Match) {
-      return {
-        displayName: unquoteDisplay(display),
-        email: normalizeEmail(x500Match[1]),
-        addressRaw: bracket
-      };
-    }
-  }
-  const mailtoMatch = trimmed.match(MAILTO_RE);
-  if (mailtoMatch) {
-    const email = normalizeEmail(mailtoMatch[1]);
-    const display = trimmed.replace(MAILTO_RE, "").trim();
-    return {
-      displayName: unquoteDisplay(display),
-      email,
-      addressRaw: mailtoMatch[0]
-    };
-  }
-  const smtpMatch = trimmed.match(SMTP_RE);
-  if (smtpMatch) {
-    const email = normalizeEmail(smtpMatch[1]);
-    const display = trimmed.replace(SMTP_RE, "").trim();
-    return {
-      displayName: unquoteDisplay(display),
-      email,
-      addressRaw: smtpMatch[0]
-    };
-  }
-  const parenMatch = trimmed.match(PAREN_EMAIL_RE);
-  if (parenMatch) {
-    const beforeParen = parenMatch[1].trim();
-    const inParen = parenMatch[2].trim();
-    if (EMAIL_RE.test(beforeParen)) {
-      return {
-        displayName: inParen,
-        email: normalizeEmail(beforeParen),
-        addressRaw: beforeParen
-      };
-    }
-  }
-  const bareEmailMatch = trimmed.match(EMAIL_RE);
-  if (bareEmailMatch) {
-    const email = normalizeEmail(bareEmailMatch[0]);
-    const display = trimmed.replace(EMAIL_RE, "").trim();
-    return {
-      displayName: display,
-      email,
-      addressRaw: bareEmailMatch[0]
-    };
-  }
-  return null;
-}
-function unquoteDisplay(display) {
-  let result = display.trim();
-  if (result.startsWith('"') && result.endsWith('"')) {
-    result = result.slice(1, -1);
-  }
-  if (result.startsWith("'") && result.endsWith("'")) {
-    result = result.slice(1, -1);
-  }
-  return result.trim();
+  if (/^mailto:/i.test(trimmed))
+    return fromAddress("", trimmed);
+  const paren = trimmed.match(/^([^(]+)\s*\(([^)]+)\)\s*$/);
+  if (paren && paren[1].includes("@"))
+    return fromAddress(paren[2], paren[1].trim());
+  const candidates = [...trimmed.matchAll(CANDIDATE_RE)];
+  if (candidates.length !== 1)
+    return null;
+  const candidate = candidates[0];
+  const display = (trimmed.slice(0, candidate.index) + trimmed.slice(candidate.index + candidate[0].length)).trim();
+  if (display.includes("@"))
+    return null;
+  return fromAddress(display, candidate[0]);
 }
 function hasEmail(text) {
-  return EMAIL_RE.test(text);
+  return [...text.matchAll(CANDIDATE_RE)].some((match) => mailboxFromRaw(match[0].replace(/[,;]$/, "")) !== null);
 }
 
 // src/list-parser.ts
-function splitRecipients(input) {
+function splitRecipients(input, protectedAt) {
   const results = [];
-  let current = "";
-  let inQuotes = false;
-  let inAngleBrackets = false;
-  let quoteChar = "";
+  let start = 0;
   for (let i = 0; i < input.length; i++) {
+    if (protectedAt[i])
+      continue;
     const char = input[i];
-    const nextChar = input[i + 1];
-    if ((char === '"' || char === "'") && !inAngleBrackets) {
-      if (!inQuotes) {
-        inQuotes = true;
-        quoteChar = char;
-      } else if (char === quoteChar) {
-        inQuotes = false;
-        quoteChar = "";
-      }
+    if (char === ";" || char === "\n" || char === "," && !isReversedNameComma(input.slice(start, i), input.slice(i + 1))) {
+      results.push(input.slice(start, i));
+      start = i + 1;
     }
-    if (char === "<" && !inQuotes) {
-      inAngleBrackets = true;
-    } else if (char === ">" && !inQuotes) {
-      inAngleBrackets = false;
-    }
-    if (!inQuotes && !inAngleBrackets) {
-      if (char === ";") {
-        const trimmed2 = current.trim();
-        if (trimmed2) {
-          results.push(trimmed2);
-        }
-        current = "";
-        continue;
-      }
-      if (char === "\n") {
-        const trimmed2 = current.trim();
-        if (trimmed2) {
-          results.push(trimmed2);
-        }
-        current = "";
-        continue;
-      }
-      if (char === ",") {
-        if (!isReversedNameComma(current, input.slice(i + 1))) {
-          const trimmed2 = current.trim();
-          if (trimmed2) {
-            results.push(trimmed2);
-          }
-          current = "";
-          continue;
-        }
-      }
-    }
-    current += char;
   }
-  const trimmed = current.trim();
-  if (trimmed) {
-    results.push(trimmed);
-  }
-  return results.map((r) => {
-    return r.replace(/^(To|Cc|Bcc|From):\s*/i, "").trim();
-  }).filter(Boolean);
+  results.push(input.slice(start));
+  return results.map((r) => r.trim().replace(/^(To|Cc|Bcc|From):\s*/i, "").trim()).filter(Boolean);
 }
 var SUFFIX_PATTERN = /^(Jr\.?|Sr\.?|II|III|IV|V|VI|VII|VIII|Esq\.?|Ph\.?D\.?|M\.?D\.?|D\.?D\.?S\.?|D\.?O\.?|R\.?N\.?|CPA|MBA|JD|LLD|DDS|DO|RN)$/i;
 function isReversedNameComma(before, after) {
   const beforeTrimmed = before.trim();
   const afterTrimmed = after.trim();
   if (!beforeTrimmed)
+    return false;
+  if (hasEmail(beforeTrimmed))
     return false;
   const beforeTokens = beforeTrimmed.split(/[\s,]+/).filter(Boolean);
   if (hasEmail(afterTrimmed.split(/[,;\r\n]/)[0])) {
@@ -2960,7 +3095,7 @@ function isReversedNameComma(before, after) {
     return true;
   }
   const afterTokens = afterTrimmed.split(/[\s,;\r\n]+/).filter(Boolean);
-  const firstAfter = afterTokens[0];
+  const firstAfter = extractPrefixes([...afterTokens], {})[0];
   if (!firstAfter)
     return false;
   if (SUFFIX_PATTERN.test(firstAfter)) {
@@ -3005,7 +3140,17 @@ function parseNameList(input, options = {}) {
   if (!input || typeof input !== "string") {
     return [];
   }
-  const recipients = splitRecipients(input);
+  const { protectedAt, warnings } = scanDelimiters(input);
+  if (warnings.length) {
+    return [{ raw: input, meta: {
+      confidence: 0,
+      reasons: [],
+      warnings: warnings.map((w) => w.message),
+      warningCodes: ["MALFORMED_RECIPIENT"],
+      warningDetails: warnings
+    } }];
+  }
+  const recipients = splitRecipients(input, protectedAt);
   const results = [];
   for (const recipientRaw of recipients) {
     const reasons = [];
@@ -3042,6 +3187,13 @@ function parseNameList(input, options = {}) {
       }
     } else {
       const entity = classifyName(recipientRaw, options);
+      if (/@|mailto:|smtp:/i.test(recipientRaw)) {
+        const warning = { code: "INVALID_EMAIL", message: "Could not extract one complete mailbox; review the original input." };
+        entity.meta.confidence = 0.25;
+        entity.meta.warnings = [...entity.meta.warnings ?? [], warning.message];
+        entity.meta.warningCodes = [...entity.meta.warningCodes ?? [], warning.code];
+        entity.meta.warningDetails = [...entity.meta.warningDetails ?? [], warning];
+      }
       results.push({
         raw: recipientRaw,
         display: entity,
@@ -3062,7 +3214,6 @@ function parseNameList(input, options = {}) {
 // src/formatters.ts
 var DEFAULTS = {
   preset: "display",
-  output: "text",
   typography: "plain",
   noBreak: "none",
   join: "none",
@@ -3093,37 +3244,17 @@ function normalizeCollapseSpaces(value) {
 function normalizeTrim(value) {
   return value.trim();
 }
-function getSpaceTokens(output) {
-  return output === "html" ? { SP: " ", NBSP: "&nbsp;", NNBSP: "&#8239;" } : { SP: " ", NBSP: "\xA0", NNBSP: "\u202F" };
+function getSpaceTokens() {
+  return { SP: " ", NBSP: "\xA0", NNBSP: "\u202F" };
 }
 function escapeForHtml(value) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
-function sanitizePart(value, output) {
-  if (!value)
-    return value;
-  return output === "html" ? escapeForHtml(value) : value;
-}
-function sanitizeParsedName(parsed) {
-  const e = escapeForHtml;
-  return {
-    ...parsed,
-    prefix: parsed.prefix ? e(parsed.prefix) : void 0,
-    first: parsed.first ? e(parsed.first) : void 0,
-    fullGiven: parsed.fullGiven ? e(parsed.fullGiven) : void 0,
-    middle: parsed.middle ? e(parsed.middle) : void 0,
-    last: parsed.last ? e(parsed.last) : void 0,
-    suffix: parsed.suffix ? e(parsed.suffix) : void 0,
-    nickname: parsed.nickname ? e(parsed.nickname) : void 0,
-    preferredGiven: parsed.preferredGiven ? e(parsed.preferredGiven) : void 0
-  };
 }
 function resolveOptions(options) {
   const preset = options?.preset ?? DEFAULTS.preset;
   const base = PRESET_DEFAULTS[preset];
   return {
     preset,
-    output: options?.output ?? DEFAULTS.output,
     typography: options?.typography ?? DEFAULTS.typography,
     noBreak: options?.noBreak ?? DEFAULTS.noBreak,
     join: options?.join ?? DEFAULTS.join,
@@ -3218,7 +3349,7 @@ function applyCapitalization(value, mode) {
 function renderAffixTokens(tokens, ctx, o) {
   if (!tokens || tokens.length === 0)
     return void 0;
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
   const form = ctx === "prefix" ? o.prefixForm : o.suffixForm;
   const rendered = tokens.map((t2) => {
     if (o.capitalization === "preserve" || o.punctuation === "preserve" || o.apostrophes === "preserve") {
@@ -3246,7 +3377,7 @@ function renderAffixTokens(tokens, ctx, o) {
 function boundarySpace(boundary, o, t) {
   const noBreak = o.noBreak;
   const typography = o.typography;
-  if (noBreak === "none" || typography === "plain") {
+  if (noBreak === "none" || typography === "plain" && noBreak !== "all") {
     return t.SP;
   }
   if (noBreak === "all") {
@@ -3305,7 +3436,8 @@ function renderGivenPlusMiddle(parsed, o, t) {
     return { givenLikeText: initialsText, finalGivenToken: finalToken };
   }
   let effectiveMiddleMode = o.middle;
-  if (o.prefer === "fullGiven" && parsed.fullGiven && given === normalizeTrim(parsed.fullGiven)) {
+  const usesFullGiven = o.prefer === "fullGiven" && parsed.fullGiven && given === normalizeTrim(parsed.fullGiven);
+  if (usesFullGiven) {
     effectiveMiddleMode = "none";
   }
   if (o.preset === "display" && effectiveMiddleMode === "none") {
@@ -3313,7 +3445,7 @@ function renderGivenPlusMiddle(parsed, o, t) {
       effectiveMiddleMode = "initial";
     }
   }
-  const middleText = renderMiddle(parsed, effectiveMiddleMode, o, t);
+  const middleText = usesFullGiven ? void 0 : renderMiddle(parsed, effectiveMiddleMode, o, t);
   let givenLikeText = given;
   let finalGivenToken = given;
   if (middleText) {
@@ -3331,18 +3463,19 @@ function renderGivenPlusMiddle(parsed, o, t) {
   return { givenLikeText, finalGivenToken };
 }
 function renderSingle(parsed, o) {
-  const t = getSpaceTokens(o.output);
-  const safeParsed = o.output === "html" ? sanitizeParsedName(parsed) : parsed;
-  const prefixText = resolvePrefix(safeParsed, o.prefix, o);
-  let lastText = resolveLast(safeParsed);
-  const suffixText = resolveSuffix(safeParsed, o.suffix, o);
-  let { givenLikeText } = renderGivenPlusMiddle(safeParsed, o, t);
+  const t = getSpaceTokens();
+  const prefixText = resolvePrefix(parsed, o.prefix, o);
+  let lastText = resolveLast(parsed);
+  const suffixText = resolveSuffix(parsed, o.suffix, o);
+  let { givenLikeText } = renderGivenPlusMiddle(parsed, o, t);
   if (o.preset === "formalShort") {
     const pieces = [];
     if (prefixText)
       pieces.push(prefixText);
     if (lastText)
       pieces.push(lastText);
+    else if (parsed.first || parsed.nickname)
+      pieces.push(parsed.first || parsed.nickname);
     let base2 = "";
     if (pieces.length === 0)
       base2 = "";
@@ -3356,7 +3489,7 @@ function renderSingle(parsed, o) {
     return { prefixText, givenText: void 0, lastText, suffixText, fullText: base2 };
   }
   if (o.preset === "firstOnly" || o.preset === "preferredFirst") {
-    const onlyGiven = resolveGiven(safeParsed, o.prefer);
+    const onlyGiven = resolveGiven(parsed, o.prefer);
     const normalizedOnlyGiven = onlyGiven ? normalizeTrim(onlyGiven) : void 0;
     const effectivePrefix = prefixText;
     if (!normalizedOnlyGiven) {
@@ -3369,9 +3502,9 @@ function renderSingle(parsed, o) {
     return { prefixText: void 0, givenText: normalizedOnlyGiven, lastText, suffixText, fullText: normalizedOnlyGiven };
   }
   if (o.order === "family-given") {
-    if (o.particleFiling === "ignoreLeading" && safeParsed.familyParticle && safeParsed.familyParts && safeParsed.familyParts.length > 0) {
-      lastText = safeParsed.familyParts.join(" ");
-      givenLikeText = givenLikeText ? `${givenLikeText}${boundarySpace("space", o, t)}${safeParsed.familyParticle}` : safeParsed.familyParticle;
+    if (o.particleFiling === "ignoreLeading" && parsed.familyParticle && parsed.familyParts && parsed.familyParts.length > 0) {
+      lastText = parsed.familyParts.join(" ");
+      givenLikeText = givenLikeText ? `${givenLikeText}${boundarySpace("space", o, t)}${parsed.familyParticle}` : parsed.familyParticle;
     }
     const pieces = [];
     if (lastText)
@@ -3466,7 +3599,7 @@ function shouldShare(mode, same) {
   return same;
 }
 function joinCouple(a, b, o) {
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
   const aLastKey = normalizeCompareKey(a.lastText);
   const bLastKey = normalizeCompareKey(b.lastText);
   const aPrefixKey = normalizeCompareKey(a.prefixText);
@@ -3476,12 +3609,15 @@ function joinCouple(a, b, o) {
   const sameLast = aLastKey != null && aLastKey === bLastKey;
   const samePrefix = aPrefixKey != null && aPrefixKey === bPrefixKey;
   const sameSuffix = aSuffixKey != null && aSuffixKey === bSuffixKey;
-  if (o.order !== "given-family") {
+  if (o.order !== "given-family" || o.preset === "firstOnly" || o.preset === "preferredFirst") {
     return `${a.fullText} ${o.conjunction} ${b.fullText}`;
   }
   const shareLast = shouldShare(o.shareLastName, sameLast);
   const sharePrefix = shouldShare(o.sharePrefix, samePrefix);
   const shareSuffix = shouldShare(o.shareSuffix, sameSuffix);
+  if ((a.suffixText || b.suffixText) && !shareSuffix) {
+    return `${a.fullText} ${o.conjunction} ${b.fullText}`;
+  }
   if (shareLast && !a.prefixText && !b.prefixText && a.givenText && b.givenText && a.lastText) {
     const glue = boundarySpace("givenToLast", o, t);
     let result = `${a.givenText} ${o.conjunction} ${b.givenText}${glue}${a.lastText}`;
@@ -3517,11 +3653,10 @@ function personEntityToLegacy(entity) {
   return entityToLegacy(entity) || {};
 }
 function formatOrganization(org, o) {
-  const t = getSpaceTokens(o.output);
-  const s = (v) => sanitizePart(v, o.output);
-  const fullName = s(org.meta.raw.trim()) || "";
-  const baseName = s(org.baseName) || "";
-  const legalSuffix = s(org.legalSuffixRaw);
+  const t = getSpaceTokens();
+  const fullName = org.meta.raw.trim();
+  const baseName = org.baseName;
+  const legalSuffix = org.legalSuffixRaw;
   switch (o.preset) {
     case "informal":
     case "firstOnly":
@@ -3545,10 +3680,10 @@ function formatOrganization(org, o) {
   }
 }
 function formatFamily(family, o) {
-  const t = getSpaceTokens(o.output);
-  const familyName = sanitizePart(family.familyName, o.output) || "";
-  const article = sanitizePart(family.article, o.output);
-  const familyWord = sanitizePart(family.familyWord, o.output);
+  const t = getSpaceTokens();
+  const familyName = family.familyName;
+  const article = family.article;
+  const familyWord = family.familyWord;
   const style = family.style;
   switch (o.preset) {
     case "informal":
@@ -3587,26 +3722,29 @@ function formatFamily(family, o) {
   }
 }
 function formatCompound(compound, o) {
-  const t = getSpaceTokens(o.output);
+  const t = getSpaceTokens();
   const connector = compound.connector === "&" ? "&" : compound.connector === "+" ? "+" : compound.connector === "et" ? "et" : "and";
-  const sharedFamily = sanitizePart(compound.sharedFamily, o.output);
+  const firstOnly = o.preset === "firstOnly" || o.preset === "preferredFirst";
+  const familyKey = normalizeCompareKey(compound.sharedFamily);
+  const canShare = !firstOnly && o.shareLastName !== "never" && familyKey && compound.members.every((member) => member.kind === "person" && normalizeCompareKey(member.family) === familyKey && !resolveSuffix(personEntityToLegacy(member), o.suffix, o));
+  const sharedFamily = canShare ? compound.sharedFamily : void 0;
   const formattedMembers = compound.members.map((member) => {
     if (member.kind === "person") {
       const parsed = personEntityToLegacy(member);
       if (sharedFamily) {
-        const withoutFamily = { ...parsed, last: void 0 };
-        return renderSingle(withoutFamily, o).fullText;
+        if (o.preset === "formalShort")
+          return resolvePrefix(parsed, o.prefix, o) || "";
+        return renderSingle({ ...parsed, last: void 0, familyParts: void 0, familyParticle: void 0 }, o).fullText;
       }
       return renderSingle(parsed, o).fullText;
     }
-    return sanitizePart(member.text, o.output) || "";
+    return member.text;
   }).filter(Boolean);
-  if (formattedMembers.length === 0) {
-    return sanitizePart(compound.meta.raw, o.output) || "";
-  }
   const joined = formattedMembers.join(` ${connector} `);
   if (sharedFamily) {
-    if (o.order === "family-given") {
+    if (!joined)
+      return sharedFamily;
+    if (o.order === "family-given" && o.preset !== "formalShort") {
       return `${sharedFamily},${boundarySpace("commaSpace", o, t)}${joined}`;
     }
     return `${joined}${boundarySpace("givenToLast", o, t)}${sharedFamily}`;
@@ -3614,10 +3752,10 @@ function formatCompound(compound, o) {
   return joined;
 }
 function formatUnknown(unknown, o) {
-  return sanitizePart(unknown.text || unknown.meta.raw, o.output) || "";
+  return unknown.text || unknown.meta.raw || "";
 }
 function formatRejected(rejected, o) {
-  return sanitizePart(rejected.meta.raw, o.output) || "";
+  return rejected.meta.raw || "";
 }
 function formatEntity(entity, o) {
   switch (entity.kind) {
@@ -3650,7 +3788,7 @@ function ensureParsedLegacy(input) {
   }
   return input;
 }
-function formatName(input, options) {
+function formatNameText(input, options) {
   const o = resolveOptions(options);
   if (Array.isArray(input)) {
     if (o.join === "none") {
@@ -3672,6 +3810,11 @@ function formatName(input, options) {
       const rendered = input.map(formatItem);
       return joinList(rendered, o);
     }
+    if (input.some((item) => {
+      const entity = typeof item === "string" ? parseName(item) : item;
+      return isParsedNameEntity(entity) && entity.kind !== "person";
+    }))
+      return joinList(input.map(formatItem), o);
     const parsedPeople = input.map(ensureParsedLegacy);
     const [p1, p2] = parsedPeople;
     const r1 = renderSingle(p1, { ...o, join: "none" });
@@ -3690,264 +3833,13 @@ function formatName(input, options) {
   const parsed = ensureParsedLegacy(input);
   return renderSingle(parsed, o).fullText;
 }
-
-// src/pronouns/data.ts
-var BUILT_IN_PRONOUNS = {
-  // Standard pronouns
-  he: {
-    id: "he",
-    label: "he/him",
-    subject: "he",
-    object: "him",
-    possessiveDeterminer: "his",
-    possessivePronoun: "his",
-    reflexive: "himself",
-    notes: "Masculine pronouns"
-  },
-  she: {
-    id: "she",
-    label: "she/her",
-    subject: "she",
-    object: "her",
-    possessiveDeterminer: "her",
-    possessivePronoun: "hers",
-    reflexive: "herself",
-    notes: "Feminine pronouns"
-  },
-  they: {
-    id: "they",
-    label: "they/them",
-    subject: "they",
-    object: "them",
-    possessiveDeterminer: "their",
-    possessivePronoun: "theirs",
-    reflexive: "themselves",
-    notes: "Singular they/them pronouns"
-  },
-  it: {
-    id: "it",
-    label: "it/its",
-    subject: "it",
-    object: "it",
-    possessiveDeterminer: "its",
-    possessivePronoun: "its",
-    reflexive: "itself",
-    notes: "Neutral/inanimate pronouns"
-  },
-  // Neopronouns
-  "ze-hir": {
-    id: "ze-hir",
-    label: "ze/hir",
-    subject: "ze",
-    object: "hir",
-    possessiveDeterminer: "hir",
-    possessivePronoun: "hirs",
-    reflexive: "hirself",
-    notes: "Neopronouns ze/hir"
-  },
-  "ze-zir": {
-    id: "ze-zir",
-    label: "ze/zir",
-    subject: "ze",
-    object: "zir",
-    possessiveDeterminer: "zir",
-    possessivePronoun: "zirs",
-    reflexive: "zirself",
-    notes: "Neopronouns ze/zir"
-  },
-  "xe-xem": {
-    id: "xe-xem",
-    label: "xe/xem",
-    subject: "xe",
-    object: "xem",
-    possessiveDeterminer: "xyr",
-    possessivePronoun: "xyrs",
-    reflexive: "xemself",
-    notes: "Neopronouns xe/xem"
-  },
-  "fae-faer": {
-    id: "fae-faer",
-    label: "fae/faer",
-    subject: "fae",
-    object: "faer",
-    possessiveDeterminer: "faer",
-    possessivePronoun: "faers",
-    reflexive: "faerself",
-    notes: "Neopronouns fae/faer"
-  },
-  "ey-em": {
-    id: "ey-em",
-    label: "ey/em",
-    subject: "ey",
-    object: "em",
-    possessiveDeterminer: "eir",
-    possessivePronoun: "eirs",
-    reflexive: "emself",
-    notes: "Neopronouns ey/em (Spivak)"
-  },
-  // Special pseudo-sets
-  any: {
-    id: "any",
-    label: "any pronouns",
-    subject: "they",
-    object: "them",
-    possessiveDeterminer: "their",
-    possessivePronoun: "theirs",
-    reflexive: "themselves",
-    notes: "User accepts any pronouns; defaults to they/them for text generation"
-  },
-  "name-only": {
-    id: "name-only",
-    label: "use name only",
-    subject: "",
-    object: "",
-    possessiveDeterminer: "",
-    possessivePronoun: "",
-    reflexive: "",
-    notes: "User prefers name instead of pronouns; consumer must handle empty strings"
-  }
-};
-var SPEC_ALIASES = {
-  // he/him family
-  "he/him": "he",
-  "he/his": "he",
-  "he/him/his": "he",
-  "he/him/his/his": "he",
-  "he/him/his/his/himself": "he",
-  // she/her family
-  "she/her": "she",
-  "she/hers": "she",
-  "she/her/hers": "she",
-  "she/her/her/hers": "she",
-  "she/her/her/hers/herself": "she",
-  // they/them family
-  "they/them": "they",
-  "they/their": "they",
-  "they/theirs": "they",
-  "they/them/their": "they",
-  "they/them/their/theirs": "they",
-  "they/them/their/theirs/themselves": "they",
-  "they/them/their/theirs/themself": "they",
-  // it/its family
-  "it/its": "it",
-  "it/it/its": "it",
-  "it/it/its/its/itself": "it",
-  // Neopronouns - common short forms
-  "ze/hir": "ze-hir",
-  "ze/hir/hirs": "ze-hir",
-  "ze/zir": "ze-zir",
-  "ze/zir/zirs": "ze-zir",
-  "xe/xem": "xe-xem",
-  "xe/xem/xyr": "xe-xem",
-  "fae/faer": "fae-faer",
-  "fae/faer/faers": "fae-faer",
-  "ey/em": "ey-em",
-  "ey/em/eir": "ey-em",
-  // Special sets
-  any: "any",
-  "any pronouns": "any",
-  "all pronouns": "any",
-  "no pronouns": "name-only",
-  "name-only": "name-only",
-  "use name": "name-only",
-  "use name only": "name-only",
-  "name only": "name-only"
-};
-
-// src/pronouns/parser.ts
-function normalizeSpec(spec) {
-  return spec.trim().toLowerCase().replace(/\s+/g, " ");
-}
-function deriveReflexive(subject) {
-  const s = subject.toLowerCase();
-  if (s === "he")
-    return "himself";
-  if (s === "she")
-    return "herself";
-  if (s === "it")
-    return "itself";
-  if (s === "they")
-    return "themselves";
-  return subject + "self";
-}
-function parsePronounSpec(spec) {
-  const norm = normalizeSpec(spec);
-  const aliasId = SPEC_ALIASES[norm];
-  if (aliasId && BUILT_IN_PRONOUNS[aliasId]) {
-    return { ...BUILT_IN_PRONOUNS[aliasId] };
-  }
-  if (BUILT_IN_PRONOUNS[norm]) {
-    return { ...BUILT_IN_PRONOUNS[norm] };
-  }
-  const rawTokens = spec.split("/").map((t) => t.trim()).filter(Boolean);
-  if (rawTokens.length < 1) {
-    throw new Error(`Invalid pronoun spec: "${spec}". Expected at least one token.`);
-  }
-  const [subject, second, third, fourth, fifth] = rawTokens;
-  let object = "";
-  let possDet = "";
-  let possPron = "";
-  let reflexive = "";
-  if (rawTokens.length === 1) {
-    const maybeId = subject.toLowerCase();
-    if (BUILT_IN_PRONOUNS[maybeId]) {
-      return { ...BUILT_IN_PRONOUNS[maybeId] };
-    }
-    object = subject;
-    possDet = subject + "'s";
-    possPron = possDet;
-    reflexive = deriveReflexive(subject);
-  } else if (rawTokens.length === 2) {
-    const subjLower = subject.toLowerCase();
-    const secondLower = second.toLowerCase();
-    if (subjLower === "he" && (secondLower === "him" || secondLower === "his")) {
-      return { ...BUILT_IN_PRONOUNS["he"] };
-    }
-    if (subjLower === "she" && secondLower.startsWith("her")) {
-      return { ...BUILT_IN_PRONOUNS["she"] };
-    }
-    if (subjLower === "they" && (secondLower === "them" || secondLower.startsWith("their"))) {
-      return { ...BUILT_IN_PRONOUNS["they"] };
-    }
-    object = second;
-    possDet = second;
-    possPron = second;
-    reflexive = deriveReflexive(subject);
-  } else if (rawTokens.length === 3) {
-    object = second;
-    possDet = third;
-    possPron = third;
-    reflexive = deriveReflexive(subject);
-  } else if (rawTokens.length === 4) {
-    object = second;
-    possDet = third;
-    possPron = fourth;
-    reflexive = deriveReflexive(subject);
-  } else {
-    object = second;
-    possDet = third;
-    possPron = fourth;
-    reflexive = fifth || deriveReflexive(subject);
-  }
-  return {
-    id: norm.replace(/\s+/g, ""),
-    label: rawTokens.join("/"),
-    subject,
-    object,
-    possessiveDeterminer: possDet,
-    possessivePronoun: possPron,
-    reflexive,
-    notes: "Custom pronoun set"
-  };
-}
-function getPronounSet(input) {
-  if (!input) {
-    throw new Error("getPronounSet: input is required");
-  }
-  if (typeof input === "object") {
-    return { ...input };
-  }
-  return parsePronounSpec(input);
+function formatName(input, options) {
+  let result = formatNameText(input, options);
+  if (options?.noBreak === "all")
+    result = result.replace(/ /g, "\xA0");
+  if (options?.output !== "html")
+    return result;
+  return escapeForHtml(result).replace(/\u00A0/g, "&nbsp;").replace(/\u202F/g, "&#8239;");
 }
 
 // src/pronouns/formatter.ts
@@ -4032,6 +3924,8 @@ function getDefaultPronouns(gender) {
   }
 }
 function getPronounsForEntity(entity) {
+  if (entity.kind === "person" && entity.pronouns)
+    return getPronounSet(entity.pronouns);
   return { ...BUILT_IN_PRONOUNS["they"] };
 }
 function getPronounsForPerson(entity, options = {}) {
@@ -4044,6 +3938,8 @@ function getPronounsForPerson(entity, options = {}) {
   if (explicitPronouns) {
     return getPronounSet(explicitPronouns);
   }
+  if (entity.pronouns)
+    return getPronounSet(entity.pronouns);
   if (genderDB && entity.given) {
     const gender = genderDB.guessGender(entity.given, genderThreshold);
     if (gender === "male") {
@@ -4064,61 +3960,6 @@ function getPronouns(entity, options = {}) {
 
 // src/pronouns/extractor.ts
 var PRONOUN_SUFFIX_RE = /\s*\(([^)]+)\)\s*$/;
-var LOOKS_LIKE_PRONOUNS_RE = /^[a-z]+\/[a-z]+/i;
-var NON_PRONOUN_WORDS = /* @__PURE__ */ new Set([
-  "billing",
-  "shipping",
-  "home",
-  "work",
-  "office",
-  "mobile",
-  "cell",
-  "primary",
-  "secondary",
-  "main",
-  "alt",
-  "alternative",
-  "personal",
-  "business",
-  "emergency",
-  "contact",
-  "other",
-  "preferred",
-  "cabin",
-  "vacation",
-  "rental",
-  "legal",
-  "maiden",
-  "former",
-  "deceased",
-  "retired",
-  "inactive",
-  "accounts",
-  "payable",
-  "receivable",
-  "department",
-  "dept",
-  "div",
-  "division"
-]);
-function looksLikePronouns(spec) {
-  const trimmed = spec.trim().toLowerCase();
-  if (!LOOKS_LIKE_PRONOUNS_RE.test(trimmed)) {
-    return false;
-  }
-  const firstWord = trimmed.split(/[\/\s]/)[0];
-  if (NON_PRONOUN_WORDS.has(firstWord)) {
-    return false;
-  }
-  const normalized = trimmed.replace(/\s+/g, "");
-  if (SPEC_ALIASES[normalized]) {
-    return true;
-  }
-  if (firstWord.length <= 5 && /^[a-z]+$/i.test(firstWord)) {
-    return true;
-  }
-  return false;
-}
 function extractPronouns(nameWithPronouns) {
   if (!nameWithPronouns) {
     return { name: "" };
@@ -4152,13 +3993,13 @@ function hasPronouns(name) {
   return looksLikePronouns(match[1]);
 }
 function pronounsToGenderHint(rawSpec) {
-  const norm = rawSpec.trim().toLowerCase().replace(/\s+/g, "");
-  if (norm.startsWith("he/") || norm === "he" || norm.includes("/him")) {
+  const set = parsePronounSpec(rawSpec || "they");
+  if (set.acceptedSets)
+    return "unknown";
+  if (set.id === "he")
     return "male";
-  }
-  if (norm.startsWith("she/") || norm === "she" || norm.includes("/her")) {
+  if (set.id === "she")
     return "female";
-  }
   return "unknown";
 }
 

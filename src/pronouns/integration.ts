@@ -47,7 +47,7 @@ export function getDefaultPronouns(
  * - `compound` → they/them
  * - `unknown` / `rejected` → they/them
  *
- * For person entities, this returns they/them as a safe default.
+ * For person entities, explicit parsed pronouns take priority over the they/them default.
  * Use `getPronounsForPerson()` with a GenderDB for gender-aware pronouns.
  *
  * @param entity - The parsed name entity
@@ -63,6 +63,7 @@ export function getDefaultPronouns(
  * ```
  */
 export function getPronounsForEntity(entity: ParsedNameEntity): PronounSet {
+  if (entity.kind === 'person' && entity.pronouns) return getPronounSet(entity.pronouns);
   // All non-person entities use they/them
   // Person entities also default to they/them without gender context
   return { ...BUILT_IN_PRONOUNS['they'] };
@@ -87,8 +88,9 @@ export interface GetPronounsForPersonOptions {
  *
  * Priority order:
  * 1. Explicit pronouns (if provided)
- * 2. Gender-based pronouns (if genderDB provided and given name exists)
- * 3. Custom default or they/them
+ * 2. Pronouns parsed from the name annotation
+ * 3. Gender-based pronouns (if genderDB provided and given name exists)
+ * 4. Custom default or they/them
  *
  * @param entity - The person entity
  * @param options - Options including optional GenderDB
@@ -128,7 +130,9 @@ export function getPronounsForPerson(
     return getPronounSet(explicitPronouns);
   }
 
-  // Priority 2: Gender-based lookup if database and given name available
+  if (entity.pronouns) return getPronounSet(entity.pronouns);
+
+  // Gender-based lookup follows explicitly supplied or parsed pronouns.
   if (genderDB && entity.given) {
     const gender = genderDB.guessGender(entity.given, genderThreshold);
     if (gender === 'male') {
@@ -140,7 +144,7 @@ export function getPronounsForPerson(
     // gender is 'unknown' or null - fall through to default
   }
 
-  // Priority 3: Custom default or they/them
+  // Fall back to the custom default or they/them.
   return defaultOnUnknown ? { ...defaultOnUnknown } : { ...BUILT_IN_PRONOUNS['they'] };
 }
 

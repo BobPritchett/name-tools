@@ -162,10 +162,10 @@ function classifyType(normalizedKey: string, ctx: AffixContext): NameAffixTokenT
   // Heuristic for multi-word tokens (e.g., "Rear Admiral", "Air Vice Marshal")
   if (ctx === 'prefix' && normalizedKey.includes(' ')) {
     const k = normalizedKey;
-    if (k.includes('EXCELLENCY') || k.includes('HONOURABLE') || k.includes('HON')) return 'style';
-    if (k.includes('JUDGE') || k.includes('JUSTICE')) return 'judicial';
-    if (k.includes('RABBI') || k.includes('IMAM') || k.includes('REVEREND') || k.includes('SISTER') || k.includes('BROTHER') || k.includes('FATHER')) return 'religious';
-    if (k.includes('ADMIRAL') || k.includes('MARSHAL') || k.includes('GENERAL') || k.includes('COLONEL') || k.includes('CAPTAIN') || k.includes('LIEUTENANT') || k.includes('SERGEANT')) {
+    if (/\b(EXCELLENCY|HONOURABLE|HON)\b/.test(k)) return 'style';
+    if (/\b(JUDGE|JUSTICE)\b/.test(k)) return 'judicial';
+    if (/\b(RABBI|IMAM|REVEREND|SISTER|BROTHER|FATHER)\b/.test(k)) return 'religious';
+    if (/\b(ADMIRAL|MARSHAL|GENERAL|COLONEL|CAPTAIN|LIEUTENANT|SERGEANT)\b/.test(k)) {
       return 'military';
     }
   }
@@ -173,8 +173,8 @@ function classifyType(normalizedKey: string, ctx: AffixContext): NameAffixTokenT
   // Heuristic for suffix multi-word (rare)
   if (ctx === 'suffix' && normalizedKey.includes(' ')) {
     const k = normalizedKey;
-    if (k.includes('PHD') || k.includes('MBA') || k.includes('MD') || k.includes('JD')) return 'education';
-    if (k.includes('ESQ') || k.includes('CPA') || k.includes('RN') || k.includes('PE')) return 'professional';
+    if (/\b(PHD|MBA|MD|JD)\b/.test(k)) return 'education';
+    if (/\b(ESQ|CPA|RN|PE)\b/.test(k)) return 'professional';
   }
 
   return 'other';

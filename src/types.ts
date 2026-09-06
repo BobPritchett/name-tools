@@ -71,7 +71,10 @@ export type WarningCode =
   | 'AMBIGUOUS_DOUBLE_SURNAME'
   | 'GIVEN_NAME_EVIDENCE_USED'
   | 'LOSSY_DISPLAY_RISK'
-  | 'UNICODE_COMMA_PARSE';
+  | 'UNICODE_COMMA_PARSE'
+  | 'MALFORMED_RECIPIENT'
+  | 'INVALID_EMAIL'
+  | 'INVALID_NAME';
 
 /**
  * Structured warning suitable for UI review flows.
@@ -235,6 +238,10 @@ export interface CompoundName extends BaseEntity {
  */
 export interface PersonName extends BaseEntity {
   kind: 'person';
+  /** Explicit pronouns extracted from an annotation. */
+  pronouns?: import('./pronouns/types').PronounSet;
+  /** Parenthetical notes that are neither names nor pronouns. */
+  annotations?: string[];
   /** Title/honorific (Dr., Mr., etc.) */
   honorific?: string;
   /** Given/first name */
@@ -314,6 +321,12 @@ export interface ParseOptions {
   strictKind?: 'person';
   /** Optional first-name evidence provider */
   givenNameEvidence?: GivenNameEvidenceProvider;
+  /** Order of unpunctuated person-name input; auto retains the default heuristics. */
+  inputOrder?: 'auto' | 'given-family' | 'family-given';
+  /** Authoritative core parts, replacing all inferred given/middle/family fields. */
+  personParts?: { given?: string; additionalGiven?: string; family?: string };
+  /** Opt-in check for name text without any Unicode letters. Default: none. */
+  validation?: 'none' | 'warn' | 'reject';
 }
 
 /**
@@ -396,6 +409,8 @@ export interface NameToken {
 }
 
 export interface ParsedName {
+  pronouns?: import('./pronouns/types').PronounSet;
+  annotations?: string[];
   prefix?: string;
   first?: string;
   fullGiven?: string;

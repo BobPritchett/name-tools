@@ -3,6 +3,9 @@
  */
 
 import type { OrganizationName, ReasonCode, Confidence, ParseMeta } from '../types';
+import { extractPrefixes } from '../person-parts';
+import { isNameLikeToken, tokenize } from '../normalize';
+import type { ParsedName } from '../types';
 import { hasLegalSuffix, extractLegalSuffix, COMMA_LEGAL_RE, matchLegalForm } from '../data/legal-forms';
 import {
   matchInstitutionPhrase,
@@ -69,6 +72,17 @@ export function detectOrganization(normalized: string, raw: string): OrgDetectio
     confidence = Math.max(confidence, 0.75) as Confidence;
     organizationTermRaw = terminalNounMatch.raw;
     organizationTermKind = terminalNounMatch.kind;
+  }
+
+  // Church and Temple also occur as surnames. A person honorific plus a short
+  // name is stronger evidence than these ambiguous institution words alone.
+  const personParts: ParsedName = {};
+  const nameTokens = extractPrefixes(tokenize(normalized), personParts);
+  if (!legalSuffixResult && personParts.prefix && nameTokens.length >= 2 &&
+      nameTokens.length <= 3 && nameTokens.every(isNameLikeToken) &&
+      /^(church|temple)$/i.test(nameTokens[nameTokens.length - 1]) &&
+      !/\b(bank|university|college|hospital|clinic|ministry|department)\b/i.test(normalized)) {
+    return { isOrg: false, confidence: 0, reasons: [] };
   }
 
   // Check for d/b/a pattern

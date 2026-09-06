@@ -5,8 +5,34 @@ import { BUILT_IN_PRONOUNS, SPEC_ALIASES } from './data';
  * Normalize a pronoun spec string for lookup.
  * Lowercases, trims, and removes extra whitespace.
  */
-function normalizeSpec(spec: string): string {
-  return spec.trim().toLowerCase().replace(/\s+/g, ' ');
+export function normalizeSpec(spec: string): string {
+  return spec.trim().toLowerCase().replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/');
+}
+
+/** Recognize mixed subject shorthand or multiple complete subject/object pairs. */
+function mixedSets(norm: string): PronounSet[] | undefined {
+  const tokens = norm.split('/');
+  let ids: string[] = [];
+  if (tokens.length > 1 && tokens.every(t => ['he', 'she', 'they', 'it'].includes(t))) {
+    ids = tokens;
+  } else if (tokens.length >= 4 && tokens.length % 2 === 0) {
+    for (let i = 0; i < tokens.length; i += 2) {
+      const pair = tokens.slice(i, i + 2).join('/');
+      if (!Object.prototype.hasOwnProperty.call(SPEC_ALIASES, pair)) return undefined;
+      ids.push(SPEC_ALIASES[pair]);
+    }
+  }
+  ids = [...new Set(ids)];
+  return ids.length > 1 ? ids.map(id => ({ ...BUILT_IN_PRONOUNS[id] })) : undefined;
+}
+
+/** Automatic extraction is conservative; arbitrary custom specs remain opt-in. */
+export function looksLikePronouns(spec: string): boolean {
+  const norm = normalizeSpec(spec);
+  if (Object.prototype.hasOwnProperty.call(SPEC_ALIASES, norm) || mixedSets(norm)) return true;
+  // Fully specified custom sets provide stronger evidence than two short words.
+  const tokens = norm.split('/');
+  return tokens.length === 5 && tokens.every(t => /^[a-z]+$/.test(t)) && /selves$|self$/.test(tokens[4]);
 }
 
 /**
@@ -40,14 +66,20 @@ export function parsePronounSpec(spec: string): PronounSet {
   const norm = normalizeSpec(spec);
 
   // 1) Check alias map first
-  const aliasId = SPEC_ALIASES[norm];
-  if (aliasId && BUILT_IN_PRONOUNS[aliasId]) {
+  const aliasId = Object.prototype.hasOwnProperty.call(SPEC_ALIASES, norm) ? SPEC_ALIASES[norm] : undefined;
+  if (aliasId && Object.prototype.hasOwnProperty.call(BUILT_IN_PRONOUNS, aliasId)) {
     return { ...BUILT_IN_PRONOUNS[aliasId] };
   }
 
   // 2) Check if it's directly a built-in ID
-  if (BUILT_IN_PRONOUNS[norm]) {
+  if (Object.prototype.hasOwnProperty.call(BUILT_IN_PRONOUNS, norm)) {
     return { ...BUILT_IN_PRONOUNS[norm] };
+  }
+
+  const acceptedSets = mixedSets(norm);
+  if (acceptedSets) {
+    return { ...acceptedSets[0], id: norm, label: norm, acceptedSets,
+      notes: 'Multiple accepted sets; text generation uses the first listed set.' };
   }
 
   // 3) Parse as slash-separated tokens
@@ -69,7 +101,7 @@ export function parsePronounSpec(spec: string): PronounSet {
   if (rawTokens.length === 1) {
     // Single token - try looking it up as ID
     const maybeId = subject.toLowerCase();
-    if (BUILT_IN_PRONOUNS[maybeId]) {
+    if (Object.prototype.hasOwnProperty.call(BUILT_IN_PRONOUNS, maybeId)) {
       return { ...BUILT_IN_PRONOUNS[maybeId] };
     }
     // Derive minimal set from single pronoun
@@ -161,7 +193,7 @@ export function getPronounSet(input: string | PronounSet): PronounSet {
 
   // If already a PronounSet, return a copy
   if (typeof input === 'object') {
-    return { ...input };
+    return { ...input, ...(input.acceptedSets ? { acceptedSets: input.acceptedSets.map(getPronounSet) } : {}) };
   }
 
   return parsePronounSpec(input);

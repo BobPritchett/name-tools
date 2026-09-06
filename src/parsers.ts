@@ -1,6 +1,8 @@
 import { isParticle } from './data/particles';
 import { isCommonSurname, isCommonFirstName } from './data/surnames';
 import { buildAffixTokens } from './affixes';
+import { extractNickname, extractSuffixes, extractPrefixes } from './person-parts';
+import { normalizeInput } from './normalize';
 import { ParsedName, ParsedNameEntity, ParseOptions, PersonName as PersonNameEntity } from './types';
 import { classifyName, isPerson } from './classifier';
 
@@ -50,7 +52,7 @@ export function parsePersonName(fullName: string): ParsedName {
     }
   }
 
-  let text = fullName.trim();
+  let text = isPerson(classified) ? classified.meta.normalized : normalizeInput(fullName);
   const result: ParsedName = {};
 
   // Step 1: Extract nicknames
@@ -83,157 +85,6 @@ function finalizeParsedName(result: ParsedName): ParsedName {
   deriveSortHelpers(result);
 
   return result;
-}
-
-/**
- * Extract nickname (quoted) and fullGiven (parenthesized)
- */
-function extractNickname(text: string, result: ParsedName): string {
-  let workingText = text;
-
-  // Extract quotes (nickname)
-  const quoteMatch = workingText.match(/["']([^"']+)["']/);
-  if (quoteMatch) {
-    result.nickname = quoteMatch[1].trim();
-    workingText = workingText.replace(quoteMatch[0], ' ').replace(/\s+/g, ' ').trim();
-  }
-
-  // Extract parens/brackets (fullGiven)
-  const parenMatch = workingText.match(/[\(\[]([^)\]]+)[\)\]]/);
-  if (parenMatch) {
-    result.fullGiven = parenMatch[1].trim();
-    workingText = workingText.replace(parenMatch[0], ' ').replace(/\s+/g, ' ').trim();
-  }
-  
-  return workingText;
-}
-
-/**
- * Extract suffixes and titles (right-to-left)
- */
-function extractSuffixes(text: string, result: ParsedName): string {
-  let workingText = text;
-  const suffixesFound: string[] = [];
-
-  const looksLikeKnownOrHeuristicSuffix = (value: string): boolean => {
-    const tokens = buildAffixTokens(value, 'suffix');
-    // For extraction, accept anything we can classify as a known/heuristic suffix.
-    // Unknown credentials are handled separately via comma-tail heuristic.
-    return !!tokens && tokens.length > 0 && tokens.some(t => t.type !== 'other');
-  };
-
-  const looksLikeUnknownPostNominalChunk = (value: string): boolean => {
-    // Heuristic (comma-tail only): tolerate unknown degrees/certs without incorrectly swallowing locations.
-    // We require:
-    // - short, mostly-uppercase alphabetic token(s)
-    // - optional periods/hyphens/spaces
-    // - no digits
-    const v = value.trim().replace(/^[,;:\s]+/, '').replace(/[,;:\s]+$/, '');
-    if (!v) return false;
-    if (v.length > 18) return false;
-    if (/\d/.test(v)) return false;
-    // allow only letters (unicode), periods, hyphens, spaces
-    if (/[^\p{L}.\-\s]/u.test(v)) return false;
-    // must have either explicit abbreviation punctuation or uppercase signal
-    if (!/[.]/.test(v) && !/[A-Z]/.test(v)) return false;
-
-    const lettersOnly = v
-      .normalize('NFKD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[.\-\s]/g, '');
-    if (!/^[A-Za-z]+$/.test(lettersOnly)) return false;
-    if (lettersOnly.length < 2 || lettersOnly.length > 10) return false;
-
-    const upperCount = (lettersOnly.match(/[A-Z]/g) ?? []).length;
-    // if no periods, require mostly uppercase (avoid "London")
-    if (!/[.]/.test(v) && upperCount / lettersOnly.length < 0.7) return false;
-
-    return true;
-  };
-
-  // First, identify all comma-separated parts from the end that are suffixes
-  const parts = workingText.split(',');
-  while (parts.length > 1) {
-    const lastPart = parts[parts.length - 1].trim();
-    const firstWordOfLast = lastPart.split(/\s+/)[0];
-
-    if (
-      looksLikeKnownOrHeuristicSuffix(firstWordOfLast) ||
-      looksLikeKnownOrHeuristicSuffix(lastPart) ||
-      looksLikeUnknownPostNominalChunk(lastPart) ||
-      /queen|king|consort/i.test(lastPart)
-    ) {
-      suffixesFound.unshift(lastPart);
-      parts.pop();
-    } else {
-      break;
-    }
-  }
-  workingText = parts.join(',').trim();
-
-  // Then check for space-separated suffixes at the end of the remaining text
-  const spaceParts = workingText.split(/\s+/);
-  const spaceSuffixes: string[] = [];
-
-  while (spaceParts.length > 1) {
-    const lastWord = spaceParts[spaceParts.length - 1];
-    // Remove trailing punctuation for suffix check
-    const cleanWord = lastWord.replace(/[,]$/, '');
-    if (looksLikeKnownOrHeuristicSuffix(cleanWord)) {
-      spaceSuffixes.unshift(lastWord);
-      spaceParts.pop();
-    } else {
-      break;
-    }
-  }
-
-  // Combine suffixes found, preserving order (space-separated ones come first in the original string)
-  const allSuffixes = [...spaceSuffixes, ...suffixesFound];
-  if (allSuffixes.length > 0) {
-    result.suffix = allSuffixes.join(', ');
-    workingText = spaceParts.join(' ').trim();
-  }
-
-  return workingText;
-}
-
-/**
- * Extract prefixes/salutations (left-to-right)
- */
-function extractPrefixes(parts: string[], result: ParsedName): string[] {
-  const prefixesFound: string[] = [];
-
-  const looksLikePrefix = (value: string): boolean => {
-    const tokens = buildAffixTokens(value, 'prefix');
-    return !!tokens && tokens.length > 0 && tokens.every(t => t.type !== 'other');
-  };
-
-  while (parts.length > 1) {
-    let matchFound = false;
-
-    // Try matching multi-word prefixes (up to 5 words)
-    // We check longer matches first to avoid greedy matching of single words
-    // We must leave at least one part for the actual name (parts.length - 1)
-    for (let len = Math.min(parts.length - 1, 5); len >= 1; len--) {
-      const candidate = parts.slice(0, len).join(' ');
-      if (looksLikePrefix(candidate)) {
-        prefixesFound.push(candidate);
-        parts.splice(0, len);
-        matchFound = true;
-        break;
-      }
-    }
-
-    if (!matchFound) {
-      break;
-    }
-  }
-
-  if (prefixesFound.length > 0) {
-    result.prefix = prefixesFound.join(' ');
-  }
-
-  return parts;
 }
 
 /**
@@ -417,6 +268,8 @@ export function entityToLegacy(entity: ParsedNameEntity): ParsedName | null {
   if (person.honorific) result.prefix = person.honorific;
   if (person.given) result.first = person.given;
   if (person.fullGiven) result.fullGiven = person.fullGiven;
+  if (person.pronouns) result.pronouns = person.pronouns;
+  if (person.annotations) result.annotations = person.annotations;
   if (person.middle) result.middle = person.middle;
   if (person.additionalGiven) result.additionalGiven = person.additionalGiven;
   if (person.family) result.last = person.family;
