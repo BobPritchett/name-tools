@@ -25,5 +25,11 @@
  * ```
  */
 
-// Re-export the GenderDB class and types
-export { GenderDB, type GenderResult, type GenderNotFound, type GenderLookupResult } from './GenderDB';
+// Re-export the GenderDB class, evidence adapter, and types
+export {
+  GenderDB,
+  createGivenNameEvidenceProvider,
+  type GenderResult,
+  type GenderNotFound,
+  type GenderLookupResult,
+} from './GenderDB';

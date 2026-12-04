@@ -9,22 +9,41 @@ import type {
   UnknownName,
   RejectedName,
   ReasonCode,
-  Confidence,
   ParseMeta,
   NameKind,
 } from './types';
-import { normalizeInput, hasAtSymbol, isAllCaps, extractAngleBrackets } from './normalize';
+import {
+  normalizeInput,
+  hasAtSymbol,
+  isAllCaps,
+  extractAngleBrackets,
+  startsWithThe,
+  stripAnnotationsForClassification,
+  stripCareOfClause,
+  tokenize,
+} from './normalize';
 import { detectOrganization, buildOrganizationEntity } from './detectors/organization';
 import { detectCompound, buildCompoundEntity } from './detectors/compound';
 import { detectFamily, buildFamilyEntity } from './detectors/family';
 import { detectPerson, buildPersonEntity } from './detectors/person';
+import { extractPrefixes } from './person-parts';
 
 /**
- * Classify a name string into an entity type
+ * Bare generic org/family words that should classify as `unknown` rather than `person`/`organization`/`family`.
+ */
+const BARE_GENERIC_TOKENS = new Set([
+  'trust', 'bank', 'inc', 'llc', 'llp', 'lp', 'ltd', 'corp', 'plc', 'gmbh',
+  'company', 'corporation', 'incorporated', 'limited', 'foundation',
+  'family', 'household', 'famille', 'familia',
+  'school', 'church', 'hospital', 'university', 'college', 'press', 'department',
+]);
+
+/**
+ * Classify a name string into an entity type.
  * Priority order:
  * 1. Organization (legal suffixes, institution phrases override everything)
- * 2. Compound (& / and / + connectors with name-like tokens)
- * 3. Family/Household ("Family" word, "The" + plural surname)
+ * 2. Compound (& / and / + / et / y / e connectors with name-like tokens)
+ * 3. Family/Household ("Family"/"Famille"/"Familia", "The/Les/Los" + plural surname)
  * 4. Person (standard and reversed formats)
  * 5. Unknown (fallback)
  */
@@ -47,55 +66,81 @@ export function classifyName(
   // Extract email/angle bracket content if present
   const angleBracketResult = extractAngleBrackets(normalized);
   if (angleBracketResult && hasAtSymbol(angleBracketResult.bracket)) {
-    // Use the display part for classification
     normalized = angleBracketResult.display || normalized;
-    if (hasAtSymbol(angleBracketResult.bracket)) {
-      reasons.push('HAS_EMAIL_OR_HANDLE');
-    }
+    reasons.push('HAS_EMAIL_OR_HANDLE');
   }
 
   // Check for @ symbol (email handle)
   if (hasAtSymbol(normalized)) {
-    reasons.push('HAS_EMAIL_OR_HANDLE');
+    if (!reasons.includes('HAS_EMAIL_OR_HANDLE')) {
+      reasons.push('HAS_EMAIL_OR_HANDLE');
+    }
     return applyStrict(buildUnknown(raw, normalized, locale, reasons), options);
   }
 
   // Check for all caps
   if (isAllCaps(normalized)) {
     reasons.push('HAS_ALLCAPS');
-    // Don't reject, but note it
   }
 
   // Explicit name parts are an instruction to interpret this input as a person.
   if (options.personParts) {
-    return applyStrict(buildPersonEntity(detectPerson(normalized, options), raw, normalized, locale), options);
+    return applyStrict(
+      buildPersonEntity(detectPerson(normalized, options), raw, normalized, locale, reasons),
+      options
+    );
+  }
+
+  // Reject bare generic single words ("Trust", "Bank", "Family", "The Family", "Household")
+  const cleanForBareCheck = stripAnnotationsForClassification(normalized);
+  const bareNormalized = cleanForBareCheck.toLowerCase().replace(/^the\s+/, '').replace(/\.$/, '');
+  if (BARE_GENERIC_TOKENS.has(bareNormalized) && tokenize(bareNormalized).length === 1) {
+    return applyStrict(buildUnknown(raw, normalized, locale, reasons, guessType(normalized)), options);
   }
 
   // 1. Organization detection (highest priority)
-  const orgResult = detectOrganization(normalized, raw);
+  const orgResult = detectOrganization(normalized, locale);
   if (orgResult.isOrg) {
-    const entity = buildOrganizationEntity(orgResult, raw, normalized, locale);
+    const entity = buildOrganizationEntity(orgResult, raw, normalized, locale, reasons);
     return applyStrict(entity, options);
   }
 
   // 2. Compound detection
-  const compoundResult = detectCompound(normalized);
+  const compoundResult = detectCompound(normalized, options);
   if (compoundResult.isCompound) {
-    const entity = buildCompoundEntity(compoundResult, raw, normalized, locale);
+    const entity = buildCompoundEntity(compoundResult, raw, normalized, options, reasons);
     return applyStrict(entity, options);
+  }
+  if (compoundResult.isNonPersonGroup) {
+    return applyStrict(buildUnknown(raw, normalized, locale, reasons, 'organization'), options);
   }
 
   // 3. Family/Household detection
-  const familyResult = detectFamily(normalized);
+  const familyResult = detectFamily(normalized, locale);
   if (familyResult.isFamily) {
-    const entity = buildFamilyEntity(familyResult, raw, normalized, locale);
+    const entity = buildFamilyEntity(familyResult, raw, normalized, locale, reasons);
     return applyStrict(entity, options);
   }
 
-  // 4. Person detection
-  const personResult = detectPerson(normalized, options);
+  // Reject leading "The <Non-title>" phrases that did not match org or family (e.g., "The Cure", "The United States", "The Rolling Stones")
+  // Allow legitimate English styles starting with "The" (e.g., "The Hon.", "The Rt Hon", "The Venerable", "The Earl of")
+  if (startsWithThe(cleanForBareCheck)) {
+    const prefixProbe: { prefix?: string } = {};
+    extractPrefixes(tokenize(cleanForBareCheck), prefixProbe, locale);
+    if (!prefixProbe.prefix) {
+      return applyStrict(buildUnknown(raw, normalized, locale, reasons), options);
+    }
+  }
+
+  // 4. Person detection (strip trailing c/o clause before parsing person parts so "John Smith c/o Acme Inc" parses cleanly)
+  const careOfStripped = stripCareOfClause(normalized);
+  const personInput = careOfStripped.careOf ? careOfStripped.main : normalized;
+  const personResult = detectPerson(personInput, options);
   if (personResult.isPerson) {
-    const entity = buildPersonEntity(personResult, raw, normalized, locale);
+    const personExtraReasons: ReasonCode[] = careOfStripped.careOf
+      ? [...reasons, 'ORG_CARE_OF']
+      : reasons;
+    const entity = buildPersonEntity(personResult, raw, normalized, locale, personExtraReasons);
     return applyStrict(entity, options);
   }
 
@@ -107,16 +152,15 @@ export function classifyName(
  * Try to guess what type an unknown string might be
  */
 function guessType(text: string): NameKind | undefined {
-  // Very short text - might be a person
-  if (text.length < 20 && /^[A-Z][a-z]+(\s+[A-Z][a-z]+)*$/.test(text)) {
-    return 'person';
-  }
-
-  // Contains organization-like keywords
-  if (/\b(corp|company|group|holdings|services|consulting)\b/i.test(text)) {
+  if (/\b(corp|company|group|holdings|services|consulting|trust|bank|foundation)\b/i.test(text)) {
     return 'organization';
   }
-
+  if (/\b(family|household|famille|familia)\b/i.test(text)) {
+    return 'family';
+  }
+  if (text.length < 20 && /^[\p{Lu}][\p{Ll}]+(\s+[\p{Lu}][\p{Ll}]+)*$/u.test(text)) {
+    return 'person';
+  }
   return undefined;
 }
 
@@ -147,7 +191,7 @@ function buildUnknown(
 }
 
 /**
- * Apply strict mode if requested
+ * Apply validation and strict mode if requested
  */
 function applyStrict(entity: ParsedNameEntity, options: ParseOptions): ParsedNameEntity {
   if (entity.kind === 'person' && options.validation && options.validation !== 'none' &&
@@ -158,6 +202,7 @@ function applyStrict(entity: ParsedNameEntity, options: ParseOptions): ParsedNam
     entity.meta.warningDetails = [...(entity.meta.warningDetails ?? []), warning];
     if (options.validation === 'reject') return { kind: 'rejected', rejectedAs: 'person', meta: entity.meta };
   }
+
   if (options.strictKind === 'person' && entity.kind !== 'person') {
     const meta: ParseMeta = {
       ...entity.meta,
@@ -177,44 +222,26 @@ function applyStrict(entity: ParsedNameEntity, options: ParseOptions): ParsedNam
   return entity;
 }
 
-/**
- * Check if an entity is a person
- */
 export function isPerson(entity: ParsedNameEntity): entity is import('./types').PersonName {
   return entity.kind === 'person';
 }
 
-/**
- * Check if an entity is an organization
- */
 export function isOrganization(entity: ParsedNameEntity): entity is import('./types').OrganizationName {
   return entity.kind === 'organization';
 }
 
-/**
- * Check if an entity is a family
- */
 export function isFamily(entity: ParsedNameEntity): entity is import('./types').FamilyName {
   return entity.kind === 'family' || entity.kind === 'household';
 }
 
-/**
- * Check if an entity is a compound
- */
 export function isCompound(entity: ParsedNameEntity): entity is import('./types').CompoundName {
   return entity.kind === 'compound';
 }
 
-/**
- * Check if an entity is unknown
- */
 export function isUnknown(entity: ParsedNameEntity): entity is UnknownName {
   return entity.kind === 'unknown';
 }
 
-/**
- * Check if an entity was rejected (strict mode)
- */
 export function isRejected(entity: ParsedNameEntity): entity is RejectedName {
   return entity.kind === 'rejected';
 }

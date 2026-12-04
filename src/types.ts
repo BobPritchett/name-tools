@@ -155,11 +155,21 @@ export type LegalForm =
   | 'GmbH'
   | 'SA'
   | 'SAS'
+  | 'SASU'
+  | 'SARL'
+  | 'EURL'
+  | 'SNC'
+  | 'SL'
+  | 'SAPI'
+  | 'SC'
   | 'BV'
+  | 'NV'
   | 'AG'
   | 'Oy'
+  | 'AB'
   | 'SRL'
   | 'SpA'
+  | 'PtyLtd'
   | 'Trust'
   | 'TrustCompany'
   | 'Bank'
@@ -206,19 +216,19 @@ export type FamilyStyle = 'familyWord' | 'pluralSurname';
 export interface FamilyName extends BaseEntity {
   kind: 'family' | 'household';
   /** Leading article if present */
-  article?: 'The';
+  article?: 'The' | 'La' | 'Les' | 'Los';
   /** Core family/surname */
   familyName: string;
   /** How the family was expressed */
   style: FamilyStyle;
-  /** The word used (Family, Household) */
-  familyWord?: 'Family' | 'Household';
+  /** The word used (Family, Household, Famille, Familia) */
+  familyWord?: 'Family' | 'Household' | 'Famille' | 'Familia';
 }
 
 /**
  * Connector used in compound names
  */
-export type CompoundConnector = '&' | 'and' | '+' | 'et' | 'unknown';
+export type CompoundConnector = '&' | 'and' | '+' | 'et' | 'y' | 'e' | 'unknown';
 
 /**
  * Compound entity (multiple people in one field)
@@ -355,7 +365,7 @@ export interface ParsedRecipient {
 /**
  * Options for parseNameList
  */
-export interface ParseListOptions extends ParseOptions {
+export interface ParseListOptions extends Omit<ParseOptions, 'personParts'> {
   // Reserved for list-specific options
 }
 
@@ -461,17 +471,17 @@ export type NameFormatOptions = {
   // High-level preset
   preset?: NamePreset; // default: "display"
 
-  // Locale hint (reserved; not used yet)
+  // Locale hint (default: "en"; supports "en", "fr", "es" and BCP-47 tags)
   locale?: string | string[];
 
   // Output target
   output?: 'text' | 'html'; // default: "text"
 
   // Typography level (spaces + punctuation micro-rules)
-  typography?: 'plain' | 'ui' | 'fine'; // default: "ui"
+  typography?: 'plain' | 'ui' | 'fine'; // default: "plain"
 
   // Line-break control
-  noBreak?: 'none' | 'smart' | 'all'; // default: "smart"
+  noBreak?: 'none' | 'smart' | 'all'; // default: "none"
 
   // Array rendering
   join?: 'none' | 'list' | 'couple'; // default: "none"

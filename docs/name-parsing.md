@@ -234,18 +234,14 @@ Some names are inherently ambiguous and may be parsed differently than expected:
 
 ## Error Handling
 
-The parser throws errors in the following cases:
+- `parseName(input)` never throws on empty or unusual strings; empty strings return `{ kind: 'unknown', ... }` (or `{ kind: 'rejected', ... }` in `strictKind: 'person'` mode). Invalid `personParts` (both `given` and `family` empty) throws an `Error`.
+- `parsePersonName(input)` throws an `Error` for empty/non-string input or when no name parts remain after parsing:
 
-1. **Empty or invalid input**:
-   ```javascript
-   parseName("") // Error: Invalid name: expected non-empty string
-   parseName(null) // Error: Invalid name: expected non-empty string
-   ```
-
-2. **No name parts found**:
-   ```javascript
-   parseName("Dr. Jr.") // Error: Invalid name: no name parts found after parsing
-   ```
+```javascript
+parsePersonName("") // Error: Invalid name: expected non-empty string
+parsePersonName(null) // Error: Invalid name: expected non-empty string
+parsePersonName("Dr.") // Error: Invalid name: no name parts found after parsing
+```
 
 ## Best Practices
 

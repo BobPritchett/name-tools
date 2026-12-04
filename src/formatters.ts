@@ -1,4 +1,6 @@
 import { entityToLegacy, parsePersonName, parseName } from './parsers';
+import { getLocaleProfile } from './locale';
+import { matchLeadingFamilyParticle } from './data/particles';
 import type {
   NameFormatOptions,
   NamePreset,
@@ -39,7 +41,10 @@ type ResolvedOptions = Required<
     | 'apostrophes'
     | 'particleFiling'
   >
->;
+> & {
+  locale: string;
+  explicitConjunction: boolean;
+};
 
 type SpaceToken = {
   SP: string;
@@ -55,14 +60,12 @@ type RenderedPersonParts = {
   fullText: string;
 };
 
-const DEFAULTS: Required<Pick<NameFormatOptions, 'preset' | 'typography' | 'noBreak' | 'join' | 'conjunction' | 'oxfordComma' | 'shareLastName' | 'sharePrefix' | 'shareSuffix' | 'particleFiling'>> =
+const DEFAULTS: Required<Pick<NameFormatOptions, 'preset' | 'typography' | 'noBreak' | 'join' | 'shareLastName' | 'sharePrefix' | 'shareSuffix' | 'particleFiling'>> =
   {
     preset: 'display',
     typography: 'plain',
     noBreak: 'none',
     join: 'none',
-    conjunction: 'and',
-    oxfordComma: true,
     shareLastName: 'whenSame',
     sharePrefix: 'auto',
     shareSuffix: 'auto',
@@ -112,16 +115,19 @@ function escapeForHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function resolveOptions(options?: NameFormatOptions): ResolvedOptions {
+function resolveOptions(options?: NameFormatOptions, fallbackLocale?: string): ResolvedOptions {
   const preset = options?.preset ?? DEFAULTS.preset;
   const base = PRESET_DEFAULTS[preset];
+  const profile = getLocaleProfile(options?.locale ?? fallbackLocale);
   return {
     preset,
+    locale: profile.language,
     typography: options?.typography ?? DEFAULTS.typography,
     noBreak: options?.noBreak ?? DEFAULTS.noBreak,
     join: options?.join ?? DEFAULTS.join,
-    conjunction: options?.conjunction ?? DEFAULTS.conjunction,
-    oxfordComma: options?.oxfordComma ?? DEFAULTS.oxfordComma,
+    conjunction: options?.conjunction ?? profile.conjunction,
+    explicitConjunction: options?.conjunction !== undefined,
+    oxfordComma: options?.oxfordComma ?? profile.oxfordComma,
     shareLastName: options?.shareLastName ?? DEFAULTS.shareLastName,
     sharePrefix: options?.sharePrefix ?? DEFAULTS.sharePrefix,
     shareSuffix: options?.shareSuffix ?? DEFAULTS.shareSuffix,
@@ -140,7 +146,6 @@ function resolveOptions(options?: NameFormatOptions): ResolvedOptions {
   };
 }
 
-
 function toWords(value: string): string[] {
   return value.split(/\s+/).map(w => w.trim()).filter(Boolean);
 }
@@ -149,32 +154,6 @@ function toInitial(word: string): string | undefined {
   const w = word.trim();
   if (!w) return undefined;
   return w.charAt(0).toUpperCase() + '.';
-}
-
-function isIdentitySuffixToken(token: string): boolean {
-  const t = token.trim().replace(/[.,]/g, '');
-  if (!t) return false;
-  if (/^(jr|sr)$/i.test(t)) return true;
-  if (/^(ii|iii|iv|v|vi|vii|viii|ix|x)$/i.test(t)) return true;
-  return false;
-}
-
-function extractIdentitySuffix(suffix: string): string | undefined {
-  const rawTokens = suffix
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
-
-  const identityParts: string[] = [];
-  for (const chunk of rawTokens) {
-    // chunk may be multi-word (rare); take first "wordish" token for identity detection
-    const firstWord = chunk.split(/\s+/)[0] ?? '';
-    if (isIdentitySuffixToken(firstWord)) {
-      identityParts.push(chunk);
-    }
-  }
-
-  return identityParts.length > 0 ? identityParts.join(', ') : undefined;
 }
 
 function resolveGiven(parsed: ParsedName, prefer: ResolvedOptions['prefer']): string | undefined {
@@ -198,9 +177,7 @@ function resolvePrefix(parsed: ParsedName, prefixMode: ResolvedOptions['prefix']
 
   const prefix = parsed.prefix ? normalizeCollapseSpaces(parsed.prefix) : undefined;
   if (!prefix) return undefined;
-  if (prefixMode === 'include') return prefix;
-  // auto: treat as include only for presets that requested it via defaults (resolved already)
-  return prefix;
+  return applyCapitalization(applyPunctuation(applyApostrophes(prefix, o.apostrophes), o.punctuation), o.capitalization).trim() || undefined;
 }
 
 function resolveLast(parsed: ParsedName): string | undefined {
@@ -213,15 +190,11 @@ function resolveSuffix(parsed: ParsedName, suffixMode: ResolvedOptions['suffix']
   const suffix = parsed.suffix ? normalizeCollapseSpaces(parsed.suffix) : undefined;
   if (suffixMode === 'omit') return undefined;
 
-  if (suffixMode === 'include') {
-    return renderAffixTokens(parsed.suffixTokens, 'suffix', o) ?? suffix;
-  }
-
-  // auto: preserve full suffix tail (credentials/degrees included), while still allowing canonical rendering.
   if (parsed.suffixTokens && parsed.suffixTokens.length > 0) {
     return renderAffixTokens(parsed.suffixTokens, 'suffix', o) ?? suffix;
   }
-  return suffix;
+  if (!suffix) return undefined;
+  return applyCapitalization(applyPunctuation(applyApostrophes(suffix, o.apostrophes), o.punctuation), o.capitalization).trim() || undefined;
 }
 
 function applyPunctuation(value: string, mode: ResolvedOptions['punctuation']): string {
@@ -231,7 +204,6 @@ function applyPunctuation(value: string, mode: ResolvedOptions['punctuation']): 
 
 function applyApostrophes(value: string, mode: ResolvedOptions['apostrophes']): string {
   if (mode === 'ascii') return value.replace(/[\u2019\u2018\u02BC]/g, "'");
-  // canonical/preserve: canonical data may already contain ’; preserve handled upstream by choosing input
   return value;
 }
 
@@ -246,19 +218,18 @@ function renderAffixTokens(tokens: ParsedName['suffixTokens'], ctx: 'suffix', o:
 function renderAffixTokens(tokens: any, ctx: 'prefix' | 'suffix', o: ResolvedOptions): string | undefined {
   if (!tokens || tokens.length === 0) return undefined;
 
-  const t = getSpaceTokens();
+  const sp = getSpaceTokens();
   const form = ctx === 'prefix' ? o.prefixForm : o.suffixForm;
+  const anyPreserve = o.capitalization === 'preserve' || o.punctuation === 'preserve' || o.apostrophes === 'preserve';
 
-  const rendered = tokens.map((t: any) => {
-    // Preserve modes override the whole source token (we don't try to reconstruct dimensions).
-    if (o.capitalization === 'preserve' || o.punctuation === 'preserve' || o.apostrophes === 'preserve') {
-      return String(t.value ?? '').trim();
-    }
+  const rendered = tokens.map((tok: any) => {
+    let base = String(tok.value ?? '').trim();
 
-    let base = String(t.value ?? '').trim();
-    if (form !== 'asInput') {
-      const canonical = form === 'long' ? t.canonicalLong : t.canonicalShort;
-      if (canonical) base = canonical;
+    if (form === 'long' && tok.canonicalLong) {
+      // Explicit long form always expands even if another dimension is 'preserve'
+      base = tok.canonicalLong;
+    } else if (form === 'short' && tok.canonicalShort && !anyPreserve) {
+      base = tok.canonicalShort;
     }
 
     base = applyApostrophes(base, o.apostrophes);
@@ -269,10 +240,11 @@ function renderAffixTokens(tokens: any, ctx: 'prefix' | 'suffix', o: ResolvedOpt
 
   if (rendered.length === 0) return undefined;
   if (ctx === 'suffix') {
-    const commaSep = ',' + boundarySpace('commaSpace', o, t);
+    const commaSep = ',' + boundarySpace('commaSpace', o, sp);
     return rendered.join(commaSep);
   }
-  return rendered.join(' ');
+  const prefixSep = boundarySpace('prefixToNext', o, sp);
+  return rendered.map((part: string) => part.replace(/ /g, prefixSep)).join(prefixSep);
 }
 
 type Boundary =
@@ -289,7 +261,6 @@ function boundarySpace(boundary: Boundary, o: ResolvedOptions, t: SpaceToken): s
   const typography = o.typography;
 
   if (noBreak === 'none' || typography === 'plain' && noBreak !== 'all') {
-    // In plain/none mode, everything is breakable (except "all")
     return t.SP;
   }
 
@@ -357,10 +328,7 @@ function renderGivenPlusMiddle(
   }
 
   let effectiveMiddleMode = o.middle;
-  
-  // If the preferred given name resolved to the fullGiven property, we usually want to skip the middle name
-  // to avoid things like "Thomas Alva A. Edison". But only do this if we actually *used* fullGiven.
-  // We check if we asked for fullGiven, fullGiven exists, and we actually used it.
+
   const usesFullGiven = o.prefer === 'fullGiven' && parsed.fullGiven && given === normalizeTrim(parsed.fullGiven);
   if (usesFullGiven) {
     effectiveMiddleMode = 'none';
@@ -393,8 +361,40 @@ function renderGivenPlusMiddle(
     }
   }
 
-  // final given-like token is the last thing before last name (middleText if present, else given)
   return { givenLikeText, finalGivenToken };
+}
+
+function applyParticleFiling(
+  lastText: string | undefined,
+  parsed: ParsedName,
+  o: ResolvedOptions
+): { filedLast?: string; trailingParticle?: string } {
+  if (!lastText || o.particleFiling !== 'ignoreLeading') {
+    return { filedLast: lastText };
+  }
+
+  const profile = getLocaleProfile(o.locale);
+
+  if (parsed.familyParticle && parsed.familyParts && parsed.familyParts.length > 0) {
+    const particleLower = parsed.familyParticle.toLowerCase();
+    if (profile.retainedFilingParticles?.has(particleLower)) {
+      return { filedLast: lastText };
+    }
+    return {
+      filedLast: parsed.familyParts.join(' '),
+      trailingParticle: parsed.familyParticle,
+    };
+  }
+
+  const matched = matchLeadingFamilyParticle(lastText.split(/\s+/).filter(Boolean), o.locale);
+  if (matched && matched.shouldIgnoreInFiling) {
+    return {
+      filedLast: matched.remainder.join(' '),
+      trailingParticle: matched.particle,
+    };
+  }
+
+  return { filedLast: lastText };
 }
 
 function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonParts {
@@ -406,19 +406,21 @@ function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonPar
 
   let { givenLikeText } = renderGivenPlusMiddle(parsed, o, t);
 
-  // Preset formalShort: prefix + last (omit given/middle)
+  // Preset formalShort: prefix + last (fall back to given/nickname for mononyms)
   if (o.preset === 'formalShort') {
     const pieces: string[] = [];
     if (prefixText) pieces.push(prefixText);
     if (lastText) pieces.push(lastText);
-    else if (parsed.first || parsed.nickname) pieces.push(parsed.first || parsed.nickname!);
+    else {
+      const fallbackGiven = resolveGiven(parsed, o.prefer);
+      if (fallbackGiven) pieces.push(fallbackGiven);
+    }
 
     let base = '';
     if (pieces.length === 0) base = '';
     else if (pieces.length === 1) base = pieces[0];
     else base = `${pieces[0]}${boundarySpace('prefixToNext', o, t)}${pieces[1]}`;
 
-    // Suffix is normally omitted for this preset, but allow explicit override to include/auto.
     if (suffixText) {
       base += `,${boundarySpace('commaSpace', o, t)}${suffixText}`;
     }
@@ -444,14 +446,14 @@ function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonPar
 
   // Build based on order
   if (o.order === 'family-given') {
-    if (o.particleFiling === 'ignoreLeading' && parsed.familyParticle && parsed.familyParts && parsed.familyParts.length > 0) {
-      lastText = parsed.familyParts.join(' ');
+    const filed = applyParticleFiling(lastText, parsed, o);
+    lastText = filed.filedLast;
+    if (filed.trailingParticle) {
       givenLikeText = givenLikeText
-        ? `${givenLikeText}${boundarySpace('space', o, t)}${parsed.familyParticle}`
-        : parsed.familyParticle;
+        ? `${givenLikeText}${boundarySpace('space', o, t)}${filed.trailingParticle}`
+        : filed.trailingParticle;
     }
 
-    // "Last, Given Middle, Suffix" (suffix optional)
     const pieces: string[] = [];
     if (lastText) pieces.push(lastText);
 
@@ -482,19 +484,7 @@ function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonPar
     };
   }
 
-  // Default: given-family
-  const parts: string[] = [];
-  if (prefixText) {
-    parts.push(prefixText);
-  }
-  if (givenLikeText) {
-    parts.push(givenLikeText);
-  }
-  if (lastText) {
-    parts.push(lastText);
-  }
-
-  // Apply smart glue by selecting separators explicitly for key boundaries
+  // Default: given-family (or auto)
   let base = '';
   const emitted: string[] = [];
   if (prefixText) emitted.push(prefixText);
@@ -506,7 +496,6 @@ function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonPar
   } else if (emitted.length === 1) {
     base = emitted[0];
   } else {
-    // prefix -> given (smart: NBSP)
     if (prefixText && givenLikeText) {
       base = prefixText + boundarySpace('prefixToNext', o, t) + givenLikeText;
       if (lastText) {
@@ -514,8 +503,9 @@ function renderSingle(parsed: ParsedName, o: ResolvedOptions): RenderedPersonPar
       }
     } else if (givenLikeText && lastText) {
       base = givenLikeText + boundarySpace('givenToLast', o, t) + lastText;
+    } else if (prefixText && lastText) {
+      base = prefixText + boundarySpace('prefixToNext', o, t) + lastText;
     } else {
-      // fallback join (rare)
       base = emitted.join(boundarySpace('space', o, t));
     }
   }
@@ -549,7 +539,6 @@ function joinList(items: string[], o: ResolvedOptions): string {
 function shouldShare(mode: ResolvedOptions['shareLastName' | 'sharePrefix' | 'shareSuffix'], same: boolean): boolean {
   if (mode === 'never') return false;
   if (mode === 'whenSame') return same;
-  // auto (MVP): behave like whenSame
   return same;
 }
 
@@ -565,8 +554,8 @@ function joinCouple(a: RenderedPersonParts, b: RenderedPersonParts, o: ResolvedO
   const samePrefix = aPrefixKey != null && aPrefixKey === bPrefixKey;
   const sameSuffix = aSuffixKey != null && aSuffixKey === bSuffixKey;
 
-  // Only apply couple compression patterns for given-family order.
-  if (o.order !== 'given-family' || o.preset === 'firstOnly' || o.preset === 'preferredFirst') {
+  // Apply couple compression for given-family and auto orders (not family-given or firstOnly/preferredFirst).
+  if (o.order === 'family-given' || o.preset === 'firstOnly' || o.preset === 'preferredFirst') {
     return `${a.fullText} ${o.conjunction} ${b.fullText}`;
   }
 
@@ -599,11 +588,8 @@ function joinCouple(a: RenderedPersonParts, b: RenderedPersonParts, o: ResolvedO
       return result;
     }
 
-    // classic-style deterministic output for differing prefixes
     const lastGlue = boundarySpace('givenToLast', o, t);
     const prefix2Glue = boundarySpace('prefixToNext', o, t);
-    // Deterministic “Mr. and Mrs. John and Mary Smith” ordering as specified.
-    // Note: prefix1 is NOT glued to the conjunction; prefix2 is glued to given1.
     let result = `${a.prefixText} ${o.conjunction} ${b.prefixText}${prefix2Glue}${a.givenText} ${o.conjunction} ${b.givenText}${lastGlue}${a.lastText}`;
     if (shareSuffix && a.suffixText) {
       result += `,${boundarySpace('commaSpace', o, t)}${a.suffixText}`;
@@ -619,9 +605,6 @@ function joinCouple(a: RenderedPersonParts, b: RenderedPersonParts, o: ResolvedO
 // ENTITY TYPE DETECTION AND FORMATTING
 // =============================================================================
 
-/**
- * Check if input is a ParsedNameEntity (has 'kind' property)
- */
 function isParsedNameEntity(input: unknown): input is ParsedNameEntity {
   return (
     typeof input === 'object' &&
@@ -631,9 +614,6 @@ function isParsedNameEntity(input: unknown): input is ParsedNameEntity {
   );
 }
 
-/**
- * Convert a PersonNameEntity to legacy ParsedName format
- */
 function personEntityToLegacy(entity: PersonNameEntity): ParsedName {
   return entityToLegacy(entity) || {};
 }
@@ -643,9 +623,8 @@ function personEntityToLegacy(entity: PersonNameEntity): ParsedName {
  */
 function formatOrganization(org: OrganizationName, o: ResolvedOptions): string {
   const t = getSpaceTokens();
-
-  // Get the full name from meta.raw or construct from parts
-  const fullName = org.meta.raw.trim();
+  // Use normalized display name so stray whitespace or embedded angle-bracket emails don't leak
+  const fullName = org.meta.normalized.trim() || org.meta.raw.trim();
   const baseName = org.baseName;
   const legalSuffix = org.legalSuffixRaw;
 
@@ -653,37 +632,29 @@ function formatOrganization(org: OrganizationName, o: ResolvedOptions): string {
     case 'informal':
     case 'firstOnly':
     case 'preferredFirst':
-      // Short/informal: just the base name without legal suffix
-      return baseName;
-
     case 'formalShort':
-      // Short formal: base name only
+    case 'initialed':
       return baseName;
 
     case 'alphabetical':
-      // For sorting: base name, then legal suffix
-      // legalSuffixRaw may already include a leading comma (e.g. ", Inc."), so use it as-is
+    case 'indexName':
+    case 'library':
       if (legalSuffix) {
         const trimmed = legalSuffix.replace(/^[,\s]+/, '');
         return `${baseName},${boundarySpace('commaSpace', o, t)}${trimmed}`;
       }
       return baseName;
 
-    case 'initialed':
-      // Initials don't make sense for orgs, return base name
-      return baseName;
-
     case 'display':
     case 'preferredDisplay':
     case 'formalFull':
     default:
-      // Full name as written
       return fullName;
   }
 }
 
 /**
- * Format a family/household name based on preset
+ * Format a family/household name based on preset (English, French, Spanish)
  */
 function formatFamily(family: FamilyName, o: ResolvedOptions): string {
   const t = getSpaceTokens();
@@ -691,40 +662,49 @@ function formatFamily(family: FamilyName, o: ResolvedOptions): string {
   const article = family.article;
   const familyWord = family.familyWord;
   const style = family.style;
+  const isLeadingWord = familyWord === 'Famille' || familyWord === 'Familia';
 
   switch (o.preset) {
     case 'informal':
     case 'firstOnly':
     case 'preferredFirst':
-      // Just the family name
       if (style === 'pluralSurname') {
-        return `The${boundarySpace('prefixToNext', o, t)}${familyName}`;
+        const art = article || 'The';
+        return `${art}${boundarySpace('prefixToNext', o, t)}${familyName}`;
       }
       return familyName;
 
     case 'formalShort':
-      // Short: The Smiths or Smith Family
       if (style === 'pluralSurname') {
-        return `The${boundarySpace('prefixToNext', o, t)}${familyName}`;
+        const art = article || 'The';
+        return `${art}${boundarySpace('prefixToNext', o, t)}${familyName}`;
+      }
+      if (isLeadingWord) {
+        return `${familyWord}${boundarySpace('prefixToNext', o, t)}${familyName}`;
       }
       return `${familyName}${boundarySpace('givenToLast', o, t)}${familyWord || 'Family'}`;
 
     case 'alphabetical':
-      // For sorting: family name first
-      if (familyWord) {
+    case 'indexName':
+    case 'library':
+      if (familyWord && !isLeadingWord) {
         return `${familyName}${boundarySpace('givenToLast', o, t)}${familyWord}`;
       }
       return familyName;
 
     case 'initialed':
-      // Initials don't make sense for families
       return familyName;
 
     case 'display':
     case 'preferredDisplay':
     case 'formalFull':
     default:
-      // Full form: "The Smith Family" or "The Smiths"
+      if (isLeadingWord) {
+        if (article) {
+          return `${article}${boundarySpace('prefixToNext', o, t)}${familyWord}${boundarySpace('givenToLast', o, t)}${familyName}`;
+        }
+        return `${familyWord}${boundarySpace('prefixToNext', o, t)}${familyName}`;
+      }
       if (article && familyWord) {
         return `${article}${boundarySpace('prefixToNext', o, t)}${familyName}${boundarySpace('givenToLast', o, t)}${familyWord}`;
       }
@@ -743,9 +723,14 @@ function formatFamily(family: FamilyName, o: ResolvedOptions): string {
  */
 function formatCompound(compound: CompoundName, o: ResolvedOptions): string {
   const t = getSpaceTokens();
-  const connector = compound.connector === '&' ? '&' :
-                    compound.connector === '+' ? '+' :
-                    compound.connector === 'et' ? 'et' : 'and';
+  const compoundConnector =
+    compound.connector === '&' ? '&' :
+    compound.connector === '+' ? '+' :
+    compound.connector === 'et' ? 'et' :
+    compound.connector === 'y' ? 'y' :
+    compound.connector === 'e' ? 'e' : 'and';
+  const connector = o.explicitConjunction ? o.conjunction : compoundConnector;
+
   const firstOnly = o.preset === 'firstOnly' || o.preset === 'preferredFirst';
   const familyKey = normalizeCompareKey(compound.sharedFamily);
   const canShare = !firstOnly && o.shareLastName !== 'never' && familyKey &&
@@ -753,12 +738,30 @@ function formatCompound(compound: CompoundName, o: ResolvedOptions): string {
       normalizeCompareKey(member.family) === familyKey && !resolveSuffix(personEntityToLegacy(member), o.suffix, o));
   const sharedFamily = canShare ? compound.sharedFamily : undefined;
 
+  // In formalShort with a shared family, check whether prefixes are uniform/complete:
+  // - All members have honorifics ("Mr. & Mrs. John Smith") -> "Mr. & Mrs. Smith"
+  // - No members have honorifics ("John & Jane Smith") -> "Smith"
+  // - Mixed honorifics ("Dr. Bob & Mary Smith") -> keep both members ("Dr. Bob & Mary Smith") instead of dropping Mary!
+  const formalShortMixedPrefixes =
+    o.preset === 'formalShort' &&
+    Boolean(sharedFamily) &&
+    compound.members.some(m => m.kind === 'person' && Boolean(resolvePrefix(personEntityToLegacy(m), o.prefix, o))) &&
+    compound.members.some(m => m.kind === 'person' && !resolvePrefix(personEntityToLegacy(m), o.prefix, o));
+
   const formattedMembers = compound.members.map(member => {
     if (member.kind === 'person') {
       const parsed = personEntityToLegacy(member);
       if (sharedFamily) {
-        if (o.preset === 'formalShort') return resolvePrefix(parsed, o.prefix, o) || '';
-        // Clear all family fields so particle filing cannot reintroduce them.
+        if (o.preset === 'formalShort') {
+          if (formalShortMixedPrefixes) {
+            const p = resolvePrefix(parsed, o.prefix, o);
+            const g = resolveGiven(parsed, o.prefer);
+            if (p && g) return `${p}${boundarySpace('prefixToNext', o, t)}${g}`;
+            return p || g || '';
+          }
+          return resolvePrefix(parsed, o.prefix, o) || '';
+        }
+        // Clear all family fields so particle filing cannot reintroduce them per member.
         return renderSingle({ ...parsed, last: undefined, familyParts: undefined, familyParticle: undefined }, o).fullText;
       }
       return renderSingle(parsed, o).fullText;
@@ -770,6 +773,12 @@ function formatCompound(compound: CompoundName, o: ResolvedOptions): string {
   if (sharedFamily) {
     if (!joined) return sharedFamily;
     if (o.order === 'family-given' && o.preset !== 'formalShort') {
+      if (o.particleFiling === 'ignoreLeading') {
+        const matched = matchLeadingFamilyParticle(sharedFamily.split(/\s+/).filter(Boolean), o.locale);
+        if (matched && matched.shouldIgnoreInFiling) {
+          return `${matched.remainder.join(' ')},${boundarySpace('commaSpace', o, t)}${joined}${boundarySpace('space', o, t)}${matched.particle}`;
+        }
+      }
       return `${sharedFamily},${boundarySpace('commaSpace', o, t)}${joined}`;
     }
     return `${joined}${boundarySpace('givenToLast', o, t)}${sharedFamily}`;
@@ -777,23 +786,14 @@ function formatCompound(compound: CompoundName, o: ResolvedOptions): string {
   return joined;
 }
 
-/**
- * Format an unknown entity
- */
-function formatUnknown(unknown: UnknownName, o: ResolvedOptions): string {
+function formatUnknown(unknown: UnknownName): string {
   return unknown.text || unknown.meta.raw || '';
 }
 
-/**
- * Format a rejected entity (return raw input)
- */
-function formatRejected(rejected: RejectedName, o: ResolvedOptions): string {
+function formatRejected(rejected: RejectedName): string {
   return rejected.meta.raw || '';
 }
 
-/**
- * Format any ParsedNameEntity based on its kind
- */
 function formatEntity(entity: ParsedNameEntity, o: ResolvedOptions): string {
   switch (entity.kind) {
     case 'person':
@@ -806,78 +806,104 @@ function formatEntity(entity: ParsedNameEntity, o: ResolvedOptions): string {
     case 'compound':
       return formatCompound(entity as CompoundName, o);
     case 'unknown':
-      return formatUnknown(entity as UnknownName, o);
+      return formatUnknown(entity as UnknownName);
     case 'rejected':
-      return formatRejected(entity as RejectedName, o);
+      return formatRejected(entity as RejectedName);
     default:
       return (entity as any).meta?.raw || '';
   }
 }
 
-/**
- * Ensure input is converted to ParsedName (legacy format) for person rendering
- */
-function ensureParsedLegacy(input: FormatInput): ParsedName {
+function ensureParsedLegacy(input: FormatInput, locale: string): ParsedName {
   if (typeof input === 'string') {
-    return parsePersonName(input);
+    return parsePersonName(input, { locale });
   }
   if (isParsedNameEntity(input)) {
     if (input.kind === 'person') {
       return personEntityToLegacy(input as PersonNameEntity);
     }
-    // For non-person entities, try to parse the raw string
-    return parsePersonName(input.meta.raw);
+    return parsePersonName(input.meta.raw, { locale });
   }
   return input as ParsedName;
 }
 
 /**
  * Public formatting entry point (single name or array of names).
- *
- * Accepts:
- * - string: Will be parsed as a person name
- * - ParsedName: Legacy parsed name object
- * - ParsedNameEntity: Entity from parseName() (person, organization, family, compound, etc.)
- * - Array of any of the above
  */
 function formatNameText(
   input: FormatInput | Array<FormatInput>,
   options?: NameFormatOptions
 ): string {
-  const o = resolveOptions(options);
+  // Infer fallback locale from an entity if caller didn't explicitly pass options.locale
+  const inferredLocale = !Array.isArray(input) && isParsedNameEntity(input) ? input.meta.locale : undefined;
+  const o = resolveOptions(options, inferredLocale);
 
   if (Array.isArray(input)) {
     if (o.join === 'none') {
       throw new Error('formatName: array input requires options.join !== "none"');
     }
 
-    // Format each item, respecting entity types
     const formatItem = (item: FormatInput): string => {
       if (isParsedNameEntity(item)) {
         return formatEntity(item, o);
       }
       if (typeof item === 'string') {
-        const entity = parseName(item);
+        if (!item.trim()) return '';
+        const entity = parseName(item, { locale: o.locale });
         if (entity.kind !== 'person' && entity.kind !== 'unknown') {
           return formatEntity(entity, o);
         }
+        if (entity.kind === 'unknown') {
+          return formatUnknown(entity);
+        }
+        const legacy = personEntityToLegacy(entity);
+        legacy.ambiguousMiddleOrFamily = undefined;
+        return renderSingle(legacy, o).fullText;
       }
-      return renderSingle(ensureParsedLegacy(item), o).fullText;
+      return renderSingle(item, o).fullText;
     };
 
     if (o.join === 'list' || input.length !== 2) {
-      const rendered = input.map(formatItem);
+      const rendered = input.map(formatItem).filter(Boolean);
       return joinList(rendered, o);
     }
 
-    if (input.some(item => {
-      const entity = typeof item === 'string' ? parseName(item) : item;
-      return isParsedNameEntity(entity) && entity.kind !== 'person';
-    })) return joinList(input.map(formatItem), o);
+    // Parse each item once for couple check
+    const resolved = input.map(item => {
+      if (typeof item === 'string') {
+        if (!item.trim()) return { kind: 'empty' as const };
+        const entity = parseName(item, { locale: o.locale });
+        return { kind: 'entity' as const, entity, fromString: true };
+      }
+      if (isParsedNameEntity(item)) {
+        return { kind: 'entity' as const, entity: item, fromString: false };
+      }
+      return { kind: 'legacy' as const, legacy: item };
+    });
 
-    // couple (length === 2) - use legacy rendering for couple compression
-    const parsedPeople = input.map(ensureParsedLegacy);
-    const [p1, p2] = parsedPeople;
+    if (resolved.some(r => r.kind === 'empty' || (r.kind === 'entity' && r.entity.kind !== 'person'))) {
+      const rendered = resolved.map(r => {
+        if (r.kind === 'empty') return '';
+        if (r.kind === 'legacy') return renderSingle(r.legacy, o).fullText;
+        if (r.fromString && r.entity.kind === 'person') {
+          const legacy = personEntityToLegacy(r.entity);
+          legacy.ambiguousMiddleOrFamily = undefined;
+          return renderSingle(legacy, o).fullText;
+        }
+        return formatEntity(r.entity, o);
+      }).filter(Boolean);
+      return joinList(rendered, o);
+    }
+
+    const [p1, p2] = resolved.map(r => {
+      if (r.kind === 'legacy') return r.legacy;
+      if (r.kind === 'entity' && r.entity.kind === 'person') {
+        const legacy = personEntityToLegacy(r.entity);
+        if (r.fromString) legacy.ambiguousMiddleOrFamily = undefined;
+        return legacy;
+      }
+      return ensureParsedLegacy('', o.locale);
+    });
     const r1 = renderSingle(p1, { ...o, join: 'none' });
     const r2 = renderSingle(p2, { ...o, join: 'none' });
     return joinCouple(r1, r2, o);
@@ -888,17 +914,21 @@ function formatNameText(
     return formatEntity(input, o);
   }
 
-  // String input: classify first to detect orgs, families, compounds
+  // String input: handle empty string cleanly without throwing, then classify once
   if (typeof input === 'string') {
-    const entity = parseName(input);
-    if (entity.kind !== 'person' && entity.kind !== 'unknown') {
+    if (!input.trim()) return '';
+    const entity = parseName(input, { locale: o.locale });
+    if (entity.kind !== 'person') {
       return formatEntity(entity, o);
     }
+    const legacy = personEntityToLegacy(entity);
+    // String inputs retain the legacy compact-display policy for ambiguous middle names
+    legacy.ambiguousMiddleOrFamily = undefined;
+    return renderSingle(legacy, o).fullText;
   }
 
-  // Legacy ParsedName or person string
-  const parsed = ensureParsedLegacy(input);
-  return renderSingle(parsed, o).fullText;
+  // Legacy ParsedName object
+  return renderSingle(input, o).fullText;
 }
 
 /** Render text first, then escape every emitted value exactly once for HTML. */

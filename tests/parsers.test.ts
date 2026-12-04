@@ -10,9 +10,10 @@ import examples from '../src/data/examples.json';
 
 describe('parsePersonName (legacy)', () => {
   // Data-driven tests using example data
-  examples.parseExamples.forEach(({ input, expected, description }) => {
+  examples.parseExamples.forEach((example: { input: string; expected: Record<string, unknown>; description: string; locale?: string }) => {
+    const { input, expected, description, locale } = example;
     it(`should parse: ${description}`, () => {
-      const result = parsePersonName(input);
+      const result = parsePersonName(input, locale ? { locale } : undefined);
       // `ParsedName` may gain additive fields over time; keep fixtures focused on core fields.
       expect(result).toMatchObject(expected);
     });

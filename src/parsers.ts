@@ -1,10 +1,9 @@
-import { isParticle } from './data/particles';
-import { isCommonSurname, isCommonFirstName } from './data/surnames';
+import { matchLeadingFamilyParticle } from './data/particles';
 import { buildAffixTokens } from './affixes';
-import { extractNickname, extractSuffixes, extractPrefixes } from './person-parts';
-import { normalizeInput } from './normalize';
+import { extractAngleBrackets, hasAtSymbol, normalizeInput } from './normalize';
 import { ParsedName, ParsedNameEntity, ParseOptions, PersonName as PersonNameEntity } from './types';
-import { classifyName, isPerson } from './classifier';
+import { classifyName } from './classifier';
+import { detectPerson, buildPersonEntity } from './detectors/person';
 
 /**
  * Parse a name string into a classified entity
@@ -26,170 +25,62 @@ export function parseName(input: string, options?: ParseOptions): ParsedNameEnti
 }
 
 /**
- * Parse a full name string into its component parts using international name parsing rules
- * (Legacy function for internal use by formatName)
+ * Parse a full name string into its component parts using the unified person parser
+ * and convert to the legacy `ParsedName` structure (used by `formatName` for string inputs).
  *
- * Supports:
- * - Surname particles (van, von, de, da, etc.)
- * - Compound surnames (García Márquez)
- * - Nicknames in quotes or parentheses
- * - Complex suffixes and titles
- *
- * @param fullName - The full name to parse
- * @returns Object containing parsed name components
- * @internal
+ * Unlike `entityToLegacy(parseName(input))`, string calls retain the legacy compact-display
+ * policy (`ambiguousMiddleOrFamily` is omitted) while sharing the exact same particle,
+ * prefix, suffix, nickname, reversed-name, and locale parsing logic.
  */
-export function parsePersonName(fullName: string): ParsedName {
-  if (!fullName || typeof fullName !== 'string') {
+export function parsePersonName(fullName: string, options?: ParseOptions): ParsedName {
+  if (!fullName || typeof fullName !== 'string' || !fullName.trim()) {
     throw new Error('Invalid name: expected non-empty string');
   }
 
-  const classified = classifyName(fullName, { strictKind: 'person' });
-  if (isPerson(classified) && classified.reversed) {
-    const legacy = entityToLegacy(classified);
-    if (legacy) {
-      return legacy;
-    }
+  let normalized = normalizeInput(fullName);
+  const angleBracketResult = extractAngleBrackets(normalized);
+  if (angleBracketResult && hasAtSymbol(angleBracketResult.bracket) && angleBracketResult.display) {
+    normalized = angleBracketResult.display;
   }
 
-  let text = isPerson(classified) ? classified.meta.normalized : normalizeInput(fullName);
-  const result: ParsedName = {};
-
-  // Step 1: Extract nicknames
-  text = extractNickname(text, result);
-
-  // Step 2: Extract suffixes
-  text = extractSuffixes(text, result);
-
-  // Step 3: Extract prefixes
-  let parts = text.split(/\s+/);
-  parts = extractPrefixes(parts, result);
-
-  // Step 4: Determine surname boundary and assign parts
-  assignNameParts(parts, result);
-
-  if (!result.first && !result.last) {
+  const locale = options?.locale ?? 'en';
+  const detected = detectPerson(normalized, options);
+  if (!detected.isPerson || !detected.entity || (!detected.entity.given && !detected.entity.family)) {
     throw new Error('Invalid name: no name parts found after parsing');
   }
 
-  finalizeParsedName(result);
-
-  return result;
+  const entity = buildPersonEntity(detected, fullName, normalized, locale);
+  return personToLegacyInternal(entity, false);
 }
 
-function finalizeParsedName(result: ParsedName): ParsedName {
-  result.prefixTokens = buildAffixTokens(result.prefix, 'prefix');
-  result.suffixTokens = buildAffixTokens(result.suffix, 'suffix');
-  deriveFamilyParticle(result);
+function finalizeParsedName(result: ParsedName, locale: string = 'en'): ParsedName {
+  result.prefixTokens = buildAffixTokens(result.prefix, 'prefix', locale);
+  result.suffixTokens = buildAffixTokens(result.suffix, 'suffix', locale);
+  deriveFamilyParticle(result, locale);
   derivePreferredGiven(result);
   deriveSortHelpers(result);
 
   return result;
 }
 
-/**
- * Determine surname boundary using the "Golden Rule" algorithm and assign name parts
- */
-function assignNameParts(parts: string[], result: ParsedName): void {
-  if (parts.length === 0) return;
-
-  if (parts.length === 1) {
-    result.first = parts[0];
-    return;
-  }
-
-  // Default: last word is surname
-  let surnameStartIndex = parts.length - 1;
-
-  // Scan backward from second-to-last word to find the boundary
-  for (let i = parts.length - 2; i >= 0; i--) {
-    const word = parts[i];
-
-    // Case A: Particle (van, von, de, da, af, y, etc.)
-    if (isParticle(word)) {
-      surnameStartIndex = i;
-      continue; // Keep going left for multi-word particles
-    }
-
-    // Case B: Compound Surname Heuristic
-    if (isCommonSurname(word) && !isCommonFirstName(word) && i > 0) {
-      surnameStartIndex = i;
-      continue;
-    }
-
-    break;
-  }
-
-  // Assign parts
-  if (surnameStartIndex === 0) {
-    // If it starts at 0 and we have multiple parts, it's likely just a last name (e.g. "van Gogh")
-    result.last = parts.join(' ');
-  } else {
-    // Normal case: everything before surnameStartIndex is first/middle
-    result.first = parts[0];
-    if (surnameStartIndex > 1) {
-      result.middle = parts.slice(1, surnameStartIndex).join(' ');
-    }
-    result.last = parts.slice(surnameStartIndex).join(' ');
-  }
-}
-
-const FAMILY_PARTICLE_PHRASES = [
-  // multi-word (check first)
-  'de la',
-  'de los',
-  'de las',
-  'van der',
-  'van den',
-  'van de',
-  // single-word
-  'de',
-  'del',
-  'da',
-  'dos',
-  'di',
-  'van',
-  'von',
-  'al',
-  'el',
-  'bin',
-  'ibn',
-] as const;
-
-function deriveFamilyParticle(result: ParsedName): void {
+function deriveFamilyParticle(result: ParsedName, locale: string = 'en'): void {
   const last = result.last?.trim();
   if (!last) return;
 
   const words = last.split(/\s+/).filter(Boolean);
-  if (words.length < 2) return;
+  const matched = matchLeadingFamilyParticle(words, locale);
+  if (!matched) return;
 
-  const lowerWords = words.map(w => w.toLowerCase());
-
-  // Try longest particle phrases first
-  const candidates = [...FAMILY_PARTICLE_PHRASES].sort((a, b) => b.split(' ').length - a.split(' ').length);
-  for (const phrase of candidates) {
-    const pWords = phrase.split(' ');
-    if (pWords.length >= words.length) continue;
-
-    const matches = pWords.every((pw, idx) => lowerWords[idx] === pw);
-    if (!matches) continue;
-
-    const particleOriginal = words.slice(0, pWords.length).join(' ');
-    const remainderWords = words.slice(pWords.length);
-    if (remainderWords.length === 0) return;
-
-    result.familyParticle = particleOriginal;
-    result.familyParts = remainderWords;
-    result.familyParticleBehavior = 'localeDefault';
-    return;
-  }
+  result.familyParticle = matched.particle;
+  result.familyParts = matched.remainder;
+  result.familyParticleBehavior = 'localeDefault';
 }
 
 function derivePreferredGiven(result: ParsedName): void {
   if (result.preferredGiven) return;
   const nick = result.nickname?.trim();
   if (!nick) return;
-  result.preferredGiven = nick.replace(/^[\"'\(\[]+/, '').replace(/[\"'\)\]]+$/, '').trim() || undefined;
+  result.preferredGiven = nick.replace(/^["'(\[]+/, '').replace(/["')\]]+$/, '').trim() || undefined;
 }
 
 function deriveSortHelpers(result: ParsedName): void {
@@ -231,38 +122,26 @@ function deriveSortHelpers(result: ParsedName): void {
 
 /**
  * Extract first name from a full name
- * Uses the legacy person parser for compatibility
  */
-export function getFirstName(fullName: string): string | undefined {
-  return parsePersonName(fullName).first;
+export function getFirstName(fullName: string, options?: ParseOptions): string | undefined {
+  return parsePersonName(fullName, options).first;
 }
 
 /**
  * Extract last name from a full name
- * Uses the legacy person parser for compatibility
  */
-export function getLastName(fullName: string): string | undefined {
-  return parsePersonName(fullName).last;
+export function getLastName(fullName: string, options?: ParseOptions): string | undefined {
+  return parsePersonName(fullName, options).last;
 }
 
 /**
  * Extract nickname from a full name
- * Uses the legacy person parser for compatibility
  */
-export function getNickname(fullName: string): string | undefined {
-  return parsePersonName(fullName).nickname;
+export function getNickname(fullName: string, options?: ParseOptions): string | undefined {
+  return parsePersonName(fullName, options).nickname;
 }
 
-/**
- * Convert a ParsedNameEntity to a ParsedName (legacy format)
- * Useful for formatName compatibility when working with new API
- */
-export function entityToLegacy(entity: ParsedNameEntity): ParsedName | null {
-  if (entity.kind !== 'person') {
-    return null;
-  }
-
-  const person = entity as PersonNameEntity;
+function personToLegacyInternal(person: PersonNameEntity, preserveAmbiguity: boolean): ParsedName {
   const result: ParsedName = {};
 
   if (person.honorific) result.prefix = person.honorific;
@@ -277,9 +156,20 @@ export function entityToLegacy(entity: ParsedNameEntity): ParsedName | null {
   if (person.suffix) result.suffix = person.suffix;
   if (person.nickname) result.nickname = person.nickname;
   if (person.tokens) result.tokens = person.tokens;
-  if (person.meta.warningCodes?.includes('AMBIGUOUS_MIDDLE_OR_FAMILY')) {
+  if (preserveAmbiguity && person.meta.warningCodes?.includes('AMBIGUOUS_MIDDLE_OR_FAMILY')) {
     result.ambiguousMiddleOrFamily = true;
   }
 
-  return finalizeParsedName(result);
+  return finalizeParsedName(result, person.meta.locale ?? 'en');
+}
+
+/**
+ * Convert a ParsedNameEntity to a ParsedName (legacy format).
+ * Useful for formatName compatibility when working with the entity API.
+ */
+export function entityToLegacy(entity: ParsedNameEntity): ParsedName | null {
+  if (entity.kind !== 'person') {
+    return null;
+  }
+  return personToLegacyInternal(entity as PersonNameEntity, true);
 }

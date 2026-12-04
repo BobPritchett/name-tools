@@ -124,10 +124,10 @@ Each entity type has specific fields. All types include a `meta` property with p
 | Field        | Type                          | Description                         |
 | ------------ | ----------------------------- | ----------------------------------- |
 | `kind`       | `'family'` \| `'household'`   | Entity type discriminator           |
-| `article`    | `'The'?`                      | Leading article if present          |
+| `article`    | `'The' \| 'La' \| 'Les' \| 'Los'?`  | Leading article if present          |
 | `familyName` | `string`                      | Core family/surname                 |
 | `style`      | `'familyWord'` \| `'pluralSurname'` | How the family was expressed  |
-| `familyWord` | `'Family'` \| `'Household'?`  | The word used (if style is familyWord) |
+| `familyWord` | `'Family' \| 'Household' \| 'Famille' \| 'Familia'?` | The word used (if style is familyWord) |
 | `meta`       | `ParseMeta`                   | Parsing metadata                    |
 
 #### `CompoundName`
@@ -135,7 +135,7 @@ Each entity type has specific fields. All types include a `meta` property with p
 | Field          | Type                              | Description                      |
 | -------------- | --------------------------------- | -------------------------------- |
 | `kind`         | `'compound'`                      | Entity type discriminator        |
-| `connector`    | `'&'` \| `'and'` \| `'+'` \| `'et'` \| `'unknown'` | The connector detected |
+| `connector`    | `'&'` \| `'and'` \| `'+'` \| `'et'` \| `'y'` \| `'e'` \| `'unknown'` | The connector detected |
 | `members`      | `(PersonName \| UnknownName)[]`   | Parsed members                   |
 | `sharedFamily` | `string?`                         | Shared family name if inferred   |
 | `meta`         | `ParseMeta`                       | Parsing metadata                 |
@@ -188,7 +188,7 @@ Parse and classify a name string into a typed entity.
 | Parameter          | Type     | Description                                  |
 | ------------------ | -------- | -------------------------------------------- |
 | `input`            | `string` | The name string to parse                     |
-| `options.locale`   | `string` | Locale hint (default: `'en'`)                |
+| `options.locale`   | `string` | BCP-47 locale hint (`'en'`, `'fr'`, `'es'`, e.g. `'fr-CA'`, `'es-MX'`; default: `'en'`) |
 | `options.strictKind` | `'person'` | If set, reject non-person entities        |
 | `options.givenNameEvidence` | `GivenNameEvidenceProvider` | Optional first-name evidence hook |
 | `options.inputOrder` | `'auto' \| 'given-family' \| 'family-given'` | Order for unpunctuated individual names; default `'auto'` |
@@ -309,7 +309,7 @@ Parse email recipient lists (To/CC lines) into individual recipients.
 | Parameter          | Type     | Description                                  |
 | ------------------ | -------- | -------------------------------------------- |
 | `input`            | `string` | The recipient list string                    |
-| `options.locale`   | `string` | Locale hint (default: `'en'`)                |
+| `options.locale`   | `string` | BCP-47 locale hint (`'en'`, `'fr'`, `'es'`, e.g. `'fr-CA'`, `'es-MX'`; default: `'en'`) |
 | `options.strictKind` | `'person'` | If set, reject non-person entities        |
 
 **Returns:** `ParsedRecipient[]` - Array of recipients with `raw`, `display`, `email`, and `meta` fields
@@ -441,7 +441,7 @@ Type guard functions for TypeScript type narrowing:
 | ------------------ | ---------------------------------- |
 | `isPerson(entity)` | `entity.kind === 'person'`         |
 | `isOrganization(entity)` | `entity.kind === 'organization'` |
-| `isFamily(entity)` | `entity.kind === 'family'`         |
+| `isFamily(entity)` | `entity.kind === 'family' \|\| entity.kind === 'household'` |
 | `isCompound(entity)` | `entity.kind === 'compound'`     |
 | `isUnknown(entity)` | `entity.kind === 'unknown'`       |
 | `isRejected(entity)` | `entity.kind === 'rejected'`     |
@@ -468,7 +468,7 @@ if (isPerson(entity)) {
 
 ```ts
 formatName(
-  input: string | ParsedName | Array<string | ParsedName>,
+  input: string | ParsedName | ParsedNameEntity | Array<string | ParsedName | ParsedNameEntity>,
   options?: NameFormatOptions
 ): string
 ```
@@ -501,12 +501,13 @@ back to complete names when sharing would lose information.
 | Option          | Type                                      | Default         | Description                              |
 | --------------- | ----------------------------------------- | --------------- | ---------------------------------------- |
 | `preset`        | `NamePreset`                              | `'display'`     | Preset format (see Preset Matrix below)  |
+| `locale`        | `string \| string[]`                      | `'en'`          | Locale for conjunctions, Oxford comma, and particle filing (`'en'`, `'fr'`, `'es'`) |
 | `output`        | `'text' \| 'html'`                        | `'text'`        | Output format                            |
 | `typography`    | `'plain' \| 'ui' \| 'fine'`               | `'plain'`       | Typography level for spacing/punctuation |
 | `noBreak`       | `'none' \| 'smart' \| 'all'`              | `'none'`        | Non-breaking space behavior              |
 | `join`          | `'none' \| 'list' \| 'couple'`            | `'none'`        | Array rendering mode                     |
-| `conjunction`   | `'and' \| '&' \| string`                  | `'and'`         | Word between last two names              |
-| `oxfordComma`   | `boolean`                                 | `true`          | Use Oxford comma in lists                |
+| `conjunction`   | `'and' \| '&' \| string`                  | locale default  | Word between last two names (`'and'` / `'et'` / `'y'`) |
+| `oxfordComma`   | `boolean`                                 | locale default  | Use Oxford comma (`true` in `en`, `false` in `fr`/`es`) |
 | `prefer`        | `'auto' \| 'nickname' \| 'first' \| 'fullGiven'` | `'auto'` | Which given name to prefer               |
 | `middle`        | `'full' \| 'initial' \| 'none'`           | varies          | Middle name handling                     |
 | `prefix`        | `'include' \| 'omit' \| 'auto'`           | varies          | Honorific handling                       |
@@ -567,7 +568,15 @@ The `library` preset remains a compatibility preset for alphabetical output with
 
 ### Annotations and pronouns
 
-Name-like annotations such as `(Thomas Alva)` populate `fullGiven`. Recognized pronouns populate `pronouns`, and other notes such as `(billing)` or `(HR/IT)` populate `annotations`. Formatting an expanded name never substitutes a pronoun or note for the given name.
+Parenthesized name-like annotations use a heuristic split: expansions of initials or matching given names (such as `Thomas A. (Thomas Alva) Edison` or `Robert (Robert James) Jones`) populate `fullGiven`, whereas distinct parenthesized names (such as `Robert (Bob) Jones` or `William (Bill) Henry Gates III`) populate `nickname`. Recognized pronouns populate `pronouns`, and other notes such as `(billing)` or `(HR/IT)` populate `annotations`. Formatting an expanded name never substitutes a pronoun or note for the given name.
+
+### Locale Support (`en`, `fr`, `es`)
+
+Pass `locale` (accepting BCP-47 tags such as `'fr'`, `'fr-CA'`, `'es'`, `'es-MX'`) to `parseName`, `parseNameList`, and `formatName`:
+
+- **French (`fr`)**: Enables `M.` (`Monsieur`), `Me` (`Maître`), `Pr` (`Professeur`), `M. et Mme`, `MM.`/`Mmes`/`Mlles`, French families (`Famille Dupont`, `La famille Dupont`, `Les Dupont`), French corporate/institution forms (`S.A.R.L.`, `S.A.S.`, `EURL`, `Université de`, `Banque de`), ALL-CAPS surname recognition (`Jean DUPONT`, `DUPONT Jean`), AFNOR particle filing (`Charles de Gaulle` → `Gaulle, Charles de`, while `Pierre Du Pont` → `Du Pont, Pierre`), and default list formatting (`et`, no Oxford comma).
+- **Spanish (`es`)**: Resolves `Sr.` as `Señor` (instead of `Sister`), enables `Don`/`Doña`, `Dra.`, `Profa.`, `Arq.`, `Abg.`, `Sr. y Sra.`, `Sres.`/`Sras.`/`Dres.`, Spanish 3-token compound surname defaults (`Gabriel García Márquez` → `family: 'García Márquez'`, with review warnings/alternatives), `y`/`e` couple & surname conjunctions (`Juan y María García`, `Pablo Ruiz y Picasso`), Spanish families (`Familia García`, `Los García`), Spanish/LATAM legal forms (`S.L.`, `S.A. de C.V.`, `S.R.L.`, `Fundación`), and default list formatting (`y`, no Oxford comma).
+- **Ambiguous English titles**: Common given-name titles (`Dean`, `Earl`, `Duke`, `Major`, `Justice`, `Prince`, `Bishop`, etc.) act as prefixes only when followed by 2+ name tokens (so `Dean Martin` parses as given + family, while `Dean Robert Smith` extracts `Dean`). Foreign-only abbreviations (`M.`, `K.`, `Pan`, `Don`) are gated by locale so names like `M. Night Shyamalan`, `K. Rowling`, `He Jiankui`, and `Don Draper` parse accurately in English.
 
 ```javascript
 const person = parseName('Alex Smith (she/they)');
@@ -631,10 +640,10 @@ isMultiWordParticle(["Smith", "Jones"]); // null
 isCommonSurname(str: string): boolean
 ```
 
-Check if a string is a common US surname (case-insensitive).
+Check if a string is in the bundled compatibility list of common Spanish/Portuguese/Italian/French surnames (case-insensitive).
 
 ```javascript
-isCommonSurname("Smith"); // true
+isCommonSurname("García"); // true
 isCommonSurname("Xyzzy"); // false
 ```
 

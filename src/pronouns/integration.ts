@@ -178,6 +178,14 @@ export function getPronouns(
     return getPronounsForPerson(entity as PersonName, options);
   }
 
-  // All non-person entities use they/them
+  // Respect explicit override and custom default for non-person entities too
+  if (options.explicitPronouns) {
+    return getPronounSet(options.explicitPronouns);
+  }
+  if (options.defaultOnUnknown) {
+    return getPronounSet(options.defaultOnUnknown);
+  }
+
+  // All non-person entities default to they/them
   return { ...BUILT_IN_PRONOUNS['they'] };
 }

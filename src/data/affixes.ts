@@ -30,6 +30,37 @@ export type AffixEntry = {
    * They will be normalized for matching.
    */
   variants?: readonly string[];
+
+  /**
+   * Optional BCP-47 primary language codes restricting when this entry (or its
+   * `localeVariants`) applies. If `localeVariants` is also set, `variants` still
+   * apply globally while `localeVariants` apply only in `locales`.
+   */
+  locales?: readonly string[];
+
+  /**
+   * Variants that only match when the active locale is listed in `locales`
+   * (e.g., "M." in French or "Sr." as Señor in Spanish).
+   */
+  localeVariants?: readonly string[];
+
+  /**
+   * When true, unpunctuated matches require an explicit uppercase/dotted form
+   * (e.g. "HE" / "H.E." so title-case surname "He" does not match).
+   */
+  requireUpperOrDotted?: boolean;
+
+  /**
+   * When true, unpunctuated matches are common given names (e.g. "Dean", "Earl",
+   * "Duke") and only act as prefixes when followed by at least 2 name tokens.
+   */
+  ambiguousGiven?: boolean;
+
+  /**
+   * Specific normalized variants (lowercase) that are ambiguous given names,
+   * while other variants of the same entry remain unambiguous (e.g. "major" vs "maj").
+   */
+  ambiguousVariants?: readonly string[];
 };
 
 export function normalizeAffixVariantForMatch(value: string): string {
@@ -53,23 +84,59 @@ export function normalizeAffixVariantForMatch(value: string): string {
     .trim();
 }
 
-export function buildAffixVariantIndex(entries: readonly AffixEntry[], ctx: AffixContext): Map<string, AffixEntry> {
+export function buildAffixVariantIndex(
+  entries: readonly AffixEntry[],
+  ctx: AffixContext,
+  locale: string = 'en'
+): Map<string, AffixEntry> {
   const map = new Map<string, AffixEntry>();
+  const lang = (locale || 'en').trim().toLowerCase().replace(/_/g, '-').split('-')[0] || 'en';
 
-  for (const e of entries) {
-    if (e.ctx !== 'both' && e.ctx !== ctx) continue;
-
-    const candidates: string[] = [];
-    if (e.short) candidates.push(e.short);
-    if (e.long) candidates.push(e.long);
-    if (e.variants) candidates.push(...e.variants);
-
+  const register = (e: AffixEntry, candidates: string[]) => {
     for (const v of candidates) {
       const k = normalizeAffixVariantForMatch(v);
       if (!k) continue;
-      // First writer wins for determinism; keep dataset ordered.
       if (!map.has(k)) map.set(k, e);
     }
+  };
+
+  // Pass 1: locale-specific entries/variants take priority for the active locale
+  for (const e of entries) {
+    if (e.ctx !== 'both' && e.ctx !== ctx) continue;
+    if (!e.locales || !e.locales.includes(lang)) continue;
+
+    const candidates: string[] = [];
+    if (e.localeVariants) {
+      candidates.push(...e.localeVariants);
+      if (e.short && e.localeVariants.some(v => normalizeAffixVariantForMatch(v) === normalizeAffixVariantForMatch(e.short!))) {
+        candidates.push(e.short);
+      }
+    } else {
+      if (e.short) candidates.push(e.short);
+      if (e.long) candidates.push(e.long);
+      if (e.variants) candidates.push(...e.variants);
+    }
+    register(e, candidates);
+  }
+
+  // Pass 2: global entries and global variants
+  for (const e of entries) {
+    if (e.ctx !== 'both' && e.ctx !== ctx) continue;
+    // If entry is restricted to specific locales and has no global variants, skip for other locales
+    if (e.locales && !e.localeVariants && !e.locales.includes(lang)) continue;
+
+    const localeOnlyKeys = new Set(
+      (e.localeVariants ?? []).map(normalizeAffixVariantForMatch)
+    );
+    const candidates: string[] = [];
+    if (e.short && !localeOnlyKeys.has(normalizeAffixVariantForMatch(e.short))) {
+      candidates.push(e.short);
+    }
+    if (e.long && !localeOnlyKeys.has(normalizeAffixVariantForMatch(e.long))) {
+      candidates.push(e.long);
+    }
+    if (e.variants) candidates.push(...e.variants);
+    register(e, candidates);
   }
 
   return map;
@@ -104,8 +171,6 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   // Legal/professional (prefix usage varies; keep as tolerant input)
   { id: 'atty', type: 'professional', ctx: 'prefix', short: 'Atty.', long: 'Attorney', variants: ['atty', 'atty.', 'attorney'] },
   { id: 'lic', type: 'professional', ctx: 'prefix', short: 'Lic.', long: 'Licentiate', variants: ['lic', 'lic.', 'licentiate'] },
-  // Corporate designator; uncommon as a true name prefix, but supported for tolerance.
-  { id: 'llc', type: 'professional', ctx: 'prefix', short: 'LLC', variants: ['llc', 'l.l.c.'] },
 
   // ---------------------------------------------------------------------------
   // Clergy / religious (common in English + EU contexts)
@@ -113,7 +178,7 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'rev', type: 'religious', ctx: 'prefix', short: 'Rev.', long: 'Reverend', variants: ['rev', 'rev.', 'reverend'] },
   { id: 'revd', type: 'religious', ctx: 'prefix', short: 'Revd', long: 'Reverend', variants: ['revd', 'revd.', 'rev d', 'rev. d.'] },
   { id: 'fr', type: 'religious', ctx: 'prefix', short: 'Fr.', long: 'Father', variants: ['fr', 'fr.', 'father'] },
-  { id: 'sr_sister', type: 'religious', ctx: 'prefix', short: 'Sr.', long: 'Sister', variants: ['sr', 'sr.', 'sister'] },
+  { id: 'sr_sister', type: 'religious', ctx: 'prefix', short: 'Sr.', long: 'Sister', variants: ['sister'], locales: ['en'], localeVariants: ['sr', 'sr.'] },
   { id: 'br', type: 'religious', ctx: 'prefix', short: 'Br.', long: 'Brother', variants: ['br', 'br.', 'brother'] },
   { id: 'rabbi', type: 'religious', ctx: 'prefix', short: 'Rabbi', variants: ['rabbi'] },
   { id: 'imam', type: 'religious', ctx: 'prefix', short: 'Imam', variants: ['imam'] },
@@ -126,11 +191,11 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'archdeacon', type: 'religious', ctx: 'prefix', short: 'Archdeacon', variants: ['archdeacon'] },
   { id: 'archbishop', type: 'religious', ctx: 'prefix', short: 'Archbishop', variants: ['archbishop'] },
   { id: 'archbishop_emeritus', type: 'religious', ctx: 'prefix', short: 'Archbishop Emeritus', variants: ['archbishop emeritus'] },
-  { id: 'bishop', type: 'religious', ctx: 'prefix', short: 'Bishop', variants: ['bishop'] },
+  { id: 'bishop', type: 'religious', ctx: 'prefix', short: 'Bishop', variants: ['bishop'], ambiguousGiven: true },
   { id: 'bishop_emeritus', type: 'religious', ctx: 'prefix', short: 'Bishop Emeritus', variants: ['bishop emeritus'] },
   { id: 'suffragan_bishop', type: 'religious', ctx: 'prefix', short: 'Suffragan Bishop', variants: ['suffragan bishop'] },
-  { id: 'dom', type: 'religious', ctx: 'prefix', short: 'Dom', variants: ['dom'] },
-  { id: 'elder', type: 'religious', ctx: 'prefix', short: 'Elder', variants: ['elder'] },
+  { id: 'dom', type: 'religious', ctx: 'prefix', short: 'Dom', variants: ['dom'], ambiguousGiven: true },
+  { id: 'elder', type: 'religious', ctx: 'prefix', short: 'Elder', variants: ['elder'], ambiguousGiven: true },
   { id: 'brother_superior', type: 'religious', ctx: 'prefix', short: 'Brother Superior', variants: ['brother superior'] },
   { id: 'provincial', type: 'religious', ctx: 'prefix', short: 'Provincial', variants: ['provincial'] },
 
@@ -138,10 +203,11 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'chaplain_general', type: 'religious', ctx: 'prefix', short: 'Chaplain General', variants: ['chaplain general'] },
   { id: 'chaplain_in_chief', type: 'religious', ctx: 'prefix', short: 'Chaplain-in-Chief', variants: ['chaplain-in-chief', 'chaplain in chief'] },
 
+  { id: 'the_reverend', type: 'religious', ctx: 'prefix', short: 'The Rev.', long: 'The Reverend', variants: ['the rev', 'the rev.', 'the reverend'] },
   { id: 'most_reverend', type: 'religious', ctx: 'prefix', short: 'Most Reverend', variants: ['most reverend'] },
   { id: 'the_most_reverend', type: 'religious', ctx: 'prefix', short: 'The Most Reverend', variants: ['the most reverend'] },
-  { id: 'right_reverend', type: 'religious', ctx: 'prefix', short: 'Right Reverend', variants: ['right reverend'] },
-  { id: 'very_reverend', type: 'religious', ctx: 'prefix', short: 'Very Reverend', variants: ['very reverend'] },
+  { id: 'right_reverend', type: 'religious', ctx: 'prefix', short: 'Right Reverend', variants: ['right reverend', 'the right reverend', 'the rt rev', 'the rt. rev.'] },
+  { id: 'very_reverend', type: 'religious', ctx: 'prefix', short: 'Very Reverend', variants: ['very reverend', 'the very reverend'] },
   { id: 'the_venerable', type: 'religious', ctx: 'prefix', short: 'The Venerable', variants: ['the venerable'] },
 
   // Combined honorifics (common in fixtures and UK usage)
@@ -156,7 +222,7 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'sgt', type: 'military', ctx: 'prefix', short: 'Sgt.', long: 'Sergeant', variants: ['sgt', 'sgt.', 'sergeant'] },
   { id: 'lt', type: 'military', ctx: 'prefix', short: 'Lt.', long: 'Lieutenant', variants: ['lt', 'lt.', 'lieutenant'] },
   { id: 'capt', type: 'military', ctx: 'prefix', short: 'Capt.', long: 'Captain', variants: ['capt', 'capt.', 'cpt', 'cpt.', 'captain'] },
-  { id: 'maj', type: 'military', ctx: 'prefix', short: 'Maj.', long: 'Major', variants: ['maj', 'maj.', 'major'] },
+  { id: 'maj', type: 'military', ctx: 'prefix', short: 'Maj.', long: 'Major', variants: ['maj', 'maj.', 'major'], ambiguousVariants: ['major'] },
   { id: 'col', type: 'military', ctx: 'prefix', short: 'Col.', long: 'Colonel', variants: ['col', 'col.', 'colonel'] },
   { id: 'gen', type: 'military', ctx: 'prefix', short: 'Gen.', long: 'General', variants: ['gen', 'gen.', 'general'] },
   { id: 'adm', type: 'military', ctx: 'prefix', short: 'Adm.', long: 'Admiral', variants: ['adm', 'adm.', 'admiral'] },
@@ -213,12 +279,12 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'lord_high_commissioner', type: 'style', ctx: 'prefix', short: 'Lord High Commissioner', variants: ['lord high commissioner'] },
   { id: 'lord_of_the_manor', type: 'style', ctx: 'prefix', short: 'Lord of the Manor', variants: ['lord of the manor'] },
   { id: 'lord_president_of_the_council', type: 'style', ctx: 'prefix', short: 'Lord President of the Council', variants: ['lord president of the council'] },
-  { id: 'duke', type: 'style', ctx: 'prefix', short: 'Duke', variants: ['duke'] },
+  { id: 'duke', type: 'style', ctx: 'prefix', short: 'Duke', variants: ['duke'], ambiguousGiven: true },
   { id: 'duchess', type: 'style', ctx: 'prefix', short: 'Duchess', variants: ['duchess'] },
-  { id: 'earl', type: 'style', ctx: 'prefix', short: 'Earl', variants: ['earl'] },
-  { id: 'baron', type: 'style', ctx: 'prefix', short: 'Baron', variants: ['baron'] },
+  { id: 'earl', type: 'style', ctx: 'prefix', short: 'Earl', variants: ['earl'], ambiguousGiven: true },
+  { id: 'baron', type: 'style', ctx: 'prefix', short: 'Baron', variants: ['baron'], ambiguousGiven: true },
   { id: 'baroness', type: 'style', ctx: 'prefix', short: 'Baroness', variants: ['baroness'] },
-  { id: 'count', type: 'style', ctx: 'prefix', short: 'Count', variants: ['count'] },
+  { id: 'count', type: 'style', ctx: 'prefix', short: 'Count', variants: ['count'], ambiguousGiven: true },
   { id: 'countess', type: 'style', ctx: 'prefix', short: 'Countess', variants: ['countess'] },
   { id: 'marquess', type: 'style', ctx: 'prefix', short: 'Marquess', variants: ['marquess'] },
   { id: 'marquis', type: 'style', ctx: 'prefix', short: 'Marquis', variants: ['marquis'] },
@@ -265,17 +331,17 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   },
   { id: 'his_excellency', type: 'style', ctx: 'prefix', short: 'His Excellency', variants: ['his excellency'] },
   { id: 'her_excellency', type: 'style', ctx: 'prefix', short: 'Her Excellency', variants: ['her excellency'] },
-  { id: 'he_abbrev', type: 'style', ctx: 'prefix', short: 'HE', long: 'His/Her Excellency', variants: ['he', 'h.e.', 'h.e'] },
-  { id: 'hma', type: 'style', ctx: 'prefix', short: 'HMA', long: "His/Her Majesty’s Ambassador", variants: ['hma'] },
-  { id: 'kc_prefix', type: 'professional', ctx: 'prefix', short: 'KC', long: "King’s Counsel", variants: ['kc', 'king\'s counsel', 'kings counsel'] },
+  { id: 'he_abbrev', type: 'style', ctx: 'prefix', short: 'HE', long: 'His/Her Excellency', variants: ['he', 'h.e.', 'h.e'], requireUpperOrDotted: true },
+  { id: 'hma', type: 'style', ctx: 'prefix', short: 'HMA', long: "His/Her Majesty’s Ambassador", variants: ['hma'], requireUpperOrDotted: true },
+  { id: 'kc_prefix', type: 'professional', ctx: 'prefix', short: 'KC', long: "King’s Counsel", variants: ['kc', 'king\'s counsel', 'kings counsel'], requireUpperOrDotted: true },
 
   // Royalty (canonical apostrophe used in some titles)
   { id: 'her_majesty', type: 'style', ctx: 'prefix', short: 'Her Majesty', variants: ['her majesty'] },
   { id: 'his_majesty', type: 'style', ctx: 'prefix', short: 'His Majesty', variants: ['his majesty'] },
   { id: 'her_grace', type: 'style', ctx: 'prefix', short: 'Her Grace', variants: ['her grace'] },
   { id: 'his_grace', type: 'style', ctx: 'prefix', short: 'His Grace', variants: ['his grace'] },
-  { id: 'prince', type: 'style', ctx: 'prefix', short: 'Prince', variants: ['prince'] },
-  { id: 'princess', type: 'style', ctx: 'prefix', short: 'Princess', variants: ['princess'] },
+  { id: 'prince', type: 'style', ctx: 'prefix', short: 'Prince', variants: ['prince'], ambiguousGiven: true },
+  { id: 'princess', type: 'style', ctx: 'prefix', short: 'Princess', variants: ['princess'], ambiguousGiven: true },
   { id: 'prince_consort', type: 'style', ctx: 'prefix', short: 'Prince Consort', variants: ['prince consort'] },
   { id: 'princess_royal', type: 'style', ctx: 'prefix', short: 'Princess Royal', variants: ['princess royal'] },
   {
@@ -290,7 +356,7 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
     type: 'style',
     ctx: 'prefix',
     short: 'His Majesty’s Counsel',
-    variants: ["his majesty's counsel", 'his majesty’s counsel', 'hma counsel'],
+    variants: ["his majesty's counsel", 'his majesty’s counsel'],
   },
 
   // ---------------------------------------------------------------------------
@@ -310,7 +376,7 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'minister', type: 'style', ctx: 'prefix', short: 'Minister', variants: ['minister'] },
   { id: 'minister_of_state', type: 'style', ctx: 'prefix', short: 'Minister of State', variants: ['minister of state'] },
   { id: 'senator', type: 'style', ctx: 'prefix', short: 'Senator', variants: ['senator'] },
-  { id: 'chief', type: 'style', ctx: 'prefix', short: 'Chief', variants: ['chief'] },
+  { id: 'chief', type: 'style', ctx: 'prefix', short: 'Chief', variants: ['chief'], ambiguousGiven: true },
   { id: 'chief_constable', type: 'style', ctx: 'prefix', short: 'Chief Constable', variants: ['chief constable'] },
   { id: 'speaker_of_the_house', type: 'style', ctx: 'prefix', short: 'Speaker of the House', variants: ['speaker of the house'] },
   { id: 'sheriff', type: 'style', ctx: 'prefix', short: 'Sheriff', variants: ['sheriff'] },
@@ -318,13 +384,13 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'churchwarden', type: 'style', ctx: 'prefix', short: 'Churchwarden', variants: ['churchwarden'] },
   { id: 'headmaster', type: 'style', ctx: 'prefix', short: 'Headmaster', variants: ['headmaster'] },
   { id: 'headmistress', type: 'style', ctx: 'prefix', short: 'Headmistress', variants: ['headmistress'] },
-  { id: 'dean', type: 'style', ctx: 'prefix', short: 'Dean', variants: ['dean'] },
+  { id: 'dean', type: 'style', ctx: 'prefix', short: 'Dean', variants: ['dean'], ambiguousGiven: true },
   { id: 'dean_emeritus', type: 'style', ctx: 'prefix', short: 'Dean Emeritus', variants: ['dean emeritus'] },
   { id: 'fellow', type: 'style', ctx: 'prefix', short: 'Fellow', variants: ['fellow'] },
   { id: 'provost', type: 'style', ctx: 'prefix', short: 'Provost', variants: ['provost'] },
   { id: 'provost_academic', type: 'style', ctx: 'prefix', short: 'Provost (academic)', variants: ['provost (academic)', 'provost academic'] },
   { id: 'warden', type: 'style', ctx: 'prefix', short: 'Warden', variants: ['warden'] },
-  { id: 'master', type: 'style', ctx: 'prefix', short: 'Master', variants: ['master'] },
+  { id: 'master', type: 'style', ctx: 'prefix', short: 'Master', variants: ['master'], ambiguousGiven: true },
   { id: 'master_of_arts', type: 'style', ctx: 'prefix', short: 'Master of Arts', variants: ['master of arts'] },
   { id: 'master_of_the_rolls', type: 'style', ctx: 'prefix', short: 'Master of the Rolls', variants: ['master of the rolls'] },
   { id: 'rector', type: 'style', ctx: 'prefix', short: 'Rector', variants: ['rector'] },
@@ -342,7 +408,7 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   // Judicial (UK/IE/US common)
   // ---------------------------------------------------------------------------
   { id: 'judge', type: 'judicial', ctx: 'prefix', short: 'Judge', variants: ['judge'] },
-  { id: 'justice', type: 'judicial', ctx: 'prefix', short: 'Justice', variants: ['justice'] },
+  { id: 'justice', type: 'judicial', ctx: 'prefix', short: 'Justice', variants: ['justice'], ambiguousGiven: true },
   { id: 'chief_justice', type: 'judicial', ctx: 'prefix', short: 'Chief Justice', variants: ['chief justice'] },
   { id: 'lord_chief_justice', type: 'judicial', ctx: 'prefix', short: 'Lord Chief Justice', variants: ['lord chief justice'] },
   { id: 'lord_justice', type: 'judicial', ctx: 'prefix', short: 'Lord Justice', variants: ['lord justice'] },
@@ -372,7 +438,7 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'prof_and_mrs', type: 'style', ctx: 'prefix', short: 'Prof & Mrs', variants: ['prof & mrs', 'prof and mrs'] },
   { id: 'prof_and_rev', type: 'style', ctx: 'prefix', short: 'Prof & Rev', variants: ['prof & rev', 'prof and rev'] },
   { id: 'prof_dame', type: 'style', ctx: 'prefix', short: 'Prof Dame', variants: ['prof dame'] },
-  { id: 'prof_dr', type: 'style', ctx: 'prefix', short: 'Prof Dr', variants: ['prof dr'] },
+  { id: 'prof_dr', type: 'style', ctx: 'prefix', short: 'Prof. Dr.', variants: ['prof dr', 'prof. dr', 'prof. dr.'] },
   { id: 'rev_and_mrs', type: 'style', ctx: 'prefix', short: 'Rev & Mrs', variants: ['rev & mrs', 'rev and mrs'] },
   { id: 'sir_and_lady', type: 'style', ctx: 'prefix', short: 'Sir & Lady', variants: ['sir & lady', 'sir and lady'] },
   { id: 'capt_and_mrs', type: 'style', ctx: 'prefix', short: 'Capt. & Mrs.', variants: ['capt & mrs', 'capt and mrs', 'capt. & mrs.', 'capt. and mrs.'] },
@@ -384,29 +450,42 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   // European Union — common civil honorifics (local-language)
   // NOTE: canonical forms are local-language display forms. Matching folds diacritics.
   // ---------------------------------------------------------------------------
-  // French (FR/BE/LU)
-  { id: 'fr_monsieur', type: 'honorific', ctx: 'prefix', short: 'M.', long: 'Monsieur', variants: ['m', 'm.', 'monsieur'] },
+  // French (FR/BE/LU/CA)
+  { id: 'fr_monsieur', type: 'honorific', ctx: 'prefix', short: 'M.', long: 'Monsieur', variants: ['monsieur'], locales: ['fr'], localeVariants: ['m', 'm.'] },
   { id: 'fr_madame', type: 'honorific', ctx: 'prefix', short: 'Mme', long: 'Madame', variants: ['mme', 'mme.', 'madame'] },
   { id: 'fr_mademoiselle', type: 'honorific', ctx: 'prefix', short: 'Mlle', long: 'Mademoiselle', variants: ['mlle', 'mlle.', 'mademoiselle'] },
+  { id: 'fr_maitre', type: 'professional', ctx: 'prefix', short: 'Me', long: 'Maître', variants: ['maitre', 'maître'], locales: ['fr'], localeVariants: ['me', 'me.'] },
+  { id: 'fr_prof', type: 'honorific', ctx: 'prefix', short: 'Pr', long: 'Professeur', variants: ['professeur', 'professeure'], locales: ['fr'], localeVariants: ['pr', 'pr.'] },
+  { id: 'fr_messieurs', type: 'honorific', ctx: 'prefix', short: 'MM.', long: 'Messieurs', variants: ['mm.'], locales: ['fr'], localeVariants: ['mm'] },
+  { id: 'fr_mesdemoiselles', type: 'honorific', ctx: 'prefix', short: 'Mlles', long: 'Mesdemoiselles', variants: ['mlles', 'mlles.', 'mesdemoiselles'] },
+  { id: 'fr_m_et_mme', type: 'honorific', ctx: 'prefix', short: 'M. et Mme', variants: ['m. et mme', 'm et mme', 'm. & mme', 'm & mme', 'monsieur et madame'] },
 
   // German (DE/AT)
   { id: 'de_herr', type: 'honorific', ctx: 'prefix', short: 'Herr', variants: ['herr'] },
   { id: 'de_frau', type: 'honorific', ctx: 'prefix', short: 'Frau', variants: ['frau'] },
-  { id: 'de_dr', type: 'honorific', ctx: 'prefix', short: 'Dr.', long: 'Doktor', variants: ['dr', 'dr.', 'doktor'] },
-  { id: 'de_prof', type: 'honorific', ctx: 'prefix', short: 'Prof.', long: 'Professor', variants: ['prof', 'prof.', 'professor'] },
+  { id: 'de_dr', type: 'honorific', ctx: 'prefix', short: 'Dr.', long: 'Doktor', variants: ['doktor'], locales: ['de'], localeVariants: ['dr', 'dr.'] },
+  { id: 'de_prof', type: 'honorific', ctx: 'prefix', short: 'Prof.', long: 'Professor', variants: ['professor'], locales: ['de'], localeVariants: ['prof', 'prof.'] },
   { id: 'de_ing', type: 'professional', ctx: 'prefix', short: 'Ing.', long: 'Ingenieur', variants: ['ing', 'ing.', 'ingenieur', 'ingenieurin'] },
 
-  // Spanish (ES)
-  { id: 'es_senor', type: 'honorific', ctx: 'prefix', short: 'Sr.', long: 'Señor', variants: ['sr', 'sr.', 'senor', 'señor'] },
+  // Spanish (ES/LATAM)
+  { id: 'es_senor', type: 'honorific', ctx: 'prefix', short: 'Sr.', long: 'Señor', variants: ['senor', 'señor'], locales: ['es'], localeVariants: ['sr', 'sr.'] },
   { id: 'es_senora', type: 'honorific', ctx: 'prefix', short: 'Sra.', long: 'Señora', variants: ['sra', 'sra.', 'senora', 'señora'] },
   { id: 'es_senorita', type: 'honorific', ctx: 'prefix', short: 'Srta.', long: 'Señorita', variants: ['srta', 'srta.', 'senorita', 'señorita'] },
-  { id: 'es_don', type: 'style', ctx: 'prefix', short: 'Don', variants: ['don'] },
-  { id: 'es_dona', type: 'style', ctx: 'prefix', short: 'Doña', variants: ['dona', 'doña'] },
+  { id: 'es_dra', type: 'honorific', ctx: 'prefix', short: 'Dra.', long: 'Doctora', variants: ['dra', 'dra.', 'doctora'] },
+  { id: 'es_profa', type: 'honorific', ctx: 'prefix', short: 'Profa.', long: 'Profesora', variants: ['profa', 'profa.', 'profesora'] },
+  { id: 'es_arq', type: 'professional', ctx: 'prefix', short: 'Arq.', long: 'Arquitecto', variants: ['arquitecto', 'arquitecta'], locales: ['es'], localeVariants: ['arq', 'arq.'] },
+  { id: 'es_abg', type: 'professional', ctx: 'prefix', short: 'Abg.', long: 'Abogado', variants: ['abogado', 'abogada'], locales: ['es'], localeVariants: ['abg', 'abg.'] },
+  { id: 'es_sres', type: 'honorific', ctx: 'prefix', short: 'Sres.', long: 'Señores', variants: ['sres', 'sres.', 'senores', 'señores'] },
+  { id: 'es_sras', type: 'honorific', ctx: 'prefix', short: 'Sras.', long: 'Señoras', variants: ['sras', 'sras.', 'senoras', 'señoras'] },
+  { id: 'es_dres', type: 'honorific', ctx: 'prefix', short: 'Dres.', long: 'Doctores', variants: ['dres', 'dres.', 'doctores'] },
+  { id: 'es_sr_y_sra', type: 'honorific', ctx: 'prefix', short: 'Sr. y Sra.', variants: ['sr. y sra.', 'sr y sra', 'sr. & sra.', 'sr & sra', 'senor y senora', 'señor y señora'] },
+  { id: 'es_don', type: 'style', ctx: 'prefix', short: 'Don', variants: ['don'], locales: ['es', 'pt', 'it'] },
+  { id: 'es_dona', type: 'style', ctx: 'prefix', short: 'Doña', variants: ['doña'], locales: ['es', 'pt'], localeVariants: ['dona'] },
 
   // Portuguese (PT)
-  { id: 'pt_senhor', type: 'honorific', ctx: 'prefix', short: 'Sr.', long: 'Senhor', variants: ['sr', 'sr.', 'senhor'] },
-  { id: 'pt_senhora', type: 'honorific', ctx: 'prefix', short: 'Sra.', long: 'Senhora', variants: ['sra', 'sra.', 'senhora'] },
-  { id: 'pt_doutor', type: 'honorific', ctx: 'prefix', short: 'Dr.', long: 'Doutor', variants: ['dr', 'dr.', 'doutor', 'doutora'] },
+  { id: 'pt_senhor', type: 'honorific', ctx: 'prefix', short: 'Sr.', long: 'Senhor', variants: ['senhor'], locales: ['pt'], localeVariants: ['sr', 'sr.'] },
+  { id: 'pt_senhora', type: 'honorific', ctx: 'prefix', short: 'Sra.', long: 'Senhora', variants: ['senhora'], locales: ['pt'], localeVariants: ['sra', 'sra.'] },
+  { id: 'pt_doutor', type: 'honorific', ctx: 'prefix', short: 'Dr.', long: 'Doutor', variants: ['doutor', 'doutora'], locales: ['pt'], localeVariants: ['dr', 'dr.'] },
 
   // Italian (IT)
   { id: 'it_signore', type: 'honorific', ctx: 'prefix', short: 'Sig.', long: 'Signore', variants: ['sig', 'sig.', 'signore'] },
@@ -414,7 +493,7 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'it_signorina', type: 'honorific', ctx: 'prefix', short: 'Sig.na', long: 'Signorina', variants: ['sig.na', 'signorina'] },
   { id: 'it_dottore', type: 'honorific', ctx: 'prefix', short: 'Dott.', long: 'Dottore', variants: ['dott', 'dott.', 'dottore'] },
   { id: 'it_dottoressa', type: 'honorific', ctx: 'prefix', short: 'Dott.ssa', long: 'Dottoressa', variants: ['dott.ssa', 'dottsa', 'dottoressa'] },
-  { id: 'it_professore', type: 'honorific', ctx: 'prefix', short: 'Prof.', long: 'Professore', variants: ['prof', 'prof.', 'professore'] },
+  { id: 'it_professore', type: 'honorific', ctx: 'prefix', short: 'Prof.', long: 'Professore', variants: ['professore'], locales: ['it'], localeVariants: ['prof', 'prof.'] },
   { id: 'it_professoressa', type: 'honorific', ctx: 'prefix', short: 'Prof.ssa', long: 'Professoressa', variants: ['prof.ssa', 'profssa', 'professoressa'] },
 
   // Dutch (NL/BE)
@@ -428,22 +507,20 @@ export const PREFIX_AFFIX_ENTRIES: readonly AffixEntry[] = [
   { id: 'se_fröken', type: 'honorific', ctx: 'prefix', short: 'Fröken', variants: ['froken', 'fröken'] },
 
   // Danish (DK) / Norwegian (NO)
-  { id: 'dk_hr', type: 'honorific', ctx: 'prefix', short: 'Hr.', long: 'Herr', variants: ['hr', 'hr.', 'herr'] },
+  { id: 'dk_hr', type: 'honorific', ctx: 'prefix', short: 'Hr.', long: 'Herr', variants: ['herr'], locales: ['da', 'no', 'dk'], localeVariants: ['hr', 'hr.'] },
   { id: 'dk_fru', type: 'honorific', ctx: 'prefix', short: 'Fru', variants: ['fru'] },
-  { id: 'no_hr', type: 'honorific', ctx: 'prefix', short: 'Hr.', variants: ['hr', 'hr.'] },
+  { id: 'no_hr', type: 'honorific', ctx: 'prefix', short: 'Hr.', locales: ['no'], localeVariants: ['hr', 'hr.'] },
   { id: 'no_fru', type: 'honorific', ctx: 'prefix', short: 'Fru', variants: ['fru'] },
 
-  // Polish (PL)
-  { id: 'pl_pan', type: 'honorific', ctx: 'prefix', short: 'Pan', variants: ['pan'] },
-  { id: 'pl_pani', type: 'honorific', ctx: 'prefix', short: 'Pani', variants: ['pani'] },
+  // Polish (PL) / Czech (CZ) / Slovak (SK)
+  { id: 'pl_pan', type: 'honorific', ctx: 'prefix', short: 'Pan', variants: ['pan'], locales: ['pl', 'cs', 'sk'] },
+  { id: 'pl_pani', type: 'honorific', ctx: 'prefix', short: 'Pani', variants: ['pani'], locales: ['pl'] },
+  { id: 'cz_pan', type: 'honorific', ctx: 'prefix', short: 'Pan', variants: ['pan'], locales: ['cs', 'sk'] },
+  { id: 'cz_pani', type: 'honorific', ctx: 'prefix', short: 'Paní', variants: ['paní'], locales: ['cs', 'sk'], localeVariants: ['pani'] },
 
-  // Czech (CZ) / Slovak (SK)
-  { id: 'cz_pan', type: 'honorific', ctx: 'prefix', short: 'Pan', variants: ['pan'] },
-  { id: 'cz_pani', type: 'honorific', ctx: 'prefix', short: 'Paní', variants: ['pani', 'paní'] },
-
-  // Greek (GR) — common abbreviations (ASCII-friendly variants included)
-  { id: 'gr_kyr', type: 'honorific', ctx: 'prefix', short: 'κ.', long: 'Κύριος', variants: ['k', 'k.', 'κ', 'κ.', 'κυριος', 'κύριος'] },
-  { id: 'gr_kyria', type: 'honorific', ctx: 'prefix', short: 'κα.', long: 'Κυρία', variants: ['ka', 'ka.', 'κα', 'κα.', 'κυρια', 'κυρία'] },
+  // Greek (GR/EL)
+  { id: 'gr_kyr', type: 'honorific', ctx: 'prefix', short: 'κ.', long: 'Κύριος', variants: ['κ', 'κ.', 'κυριος', 'κύριος'], locales: ['el', 'gr'], localeVariants: ['k', 'k.'] },
+  { id: 'gr_kyria', type: 'honorific', ctx: 'prefix', short: 'κα.', long: 'Κυρία', variants: ['κα', 'κα.', 'κυρια', 'κυρία'], locales: ['el', 'gr'], localeVariants: ['ka', 'ka.'] },
 ] as const;
 
 /**

@@ -1,5 +1,8 @@
 import type { ParseWarning } from './types';
 
+/** Leading-apostrophe particles such as Dutch "'t Hooft", "'s-Gravesande", "'n" */
+const LEADING_APOSTROPHE_PARTICLE_RE = /^['\u2018](?:t(?:\s|$)|s-|n(?:\s|$))/i;
+
 /** Mark quoted/bracketed text without changing offsets in the original input. */
 export function scanDelimiters(text: string): { protectedAt: boolean[]; warnings: ParseWarning[] } {
   const protectedAt: boolean[] = [];
@@ -29,8 +32,9 @@ export function scanDelimiters(text: string): { protectedAt: boolean[]; warnings
       continue;
     }
     const single = char === "'" || char === '\u2018';
+    const isLeadingParticle = single && LEADING_APOSTROPHE_PARTICLE_RE.test(text.slice(i));
     const opensQuote = char === '"' || char === '\u201c' ||
-      single && (i === 0 || /[\s,;(<]/.test(text[i - 1])) && !/^[^\s<>]*@/.test(text.slice(i));
+      single && !isLeadingParticle && (i === 0 || /[\s,;(<]/.test(text[i - 1])) && !/^[^\s<>]*@/.test(text.slice(i));
     // Apostrophes inside an angle address are ordinary local-part characters.
     if (opensQuote && (!single || stack[stack.length - 1]?.close !== '>')) {
       quote = { close: char === '\u201c' ? '\u201d' : char === '\u2018' ? '\u2019' : char, index: i, single };

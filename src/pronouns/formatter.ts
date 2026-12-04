@@ -10,7 +10,7 @@ function applyCapitalization(s: string, mode: Capitalization): string {
     case 'upper':
       return s.toUpperCase();
     case 'title':
-      return s.charAt(0).toUpperCase() + s.slice(1);
+      return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
     case 'lower':
     default:
       return s.toLowerCase();
@@ -137,22 +137,38 @@ export function fillPronounTemplateSmart(template: string, set: PronounSet): str
     result = result.split(placeholder).join(marker);
   }
 
-  // Now apply smart capitalization
-  // Pattern: start of string or after sentence-ending punctuation + space
-  const sentenceStartRe = /(^|[.!?]\s+)(\x00PRONOUN_\w+\x00)/g;
-  result = result.replace(sentenceStartRe, (_, prefix, marker) => {
-    const roleMatch = marker.match(/PRONOUN_(\w+)/);
-    if (!roleMatch) return prefix + marker;
-    const role = roleMatch[1] as PronounRole;
-    const value = set[role] || '';
-    return prefix + applyCapitalization(value, 'title');
-  });
+  // Now apply smart capitalization:
+  // Sentence-initial positions include start of string, after newlines, or after [.!?]
+  // (ignoring common title/Latin abbreviations like Dr., Mr., Mrs., Ms., Prof., e.g., i.e.),
+  // allowing optional opening/closing quotes or parens.
+  // Only treat leading titles and mid-sentence Latin abbreviations as non-sentence-ending
+  // (exclude words that commonly end sentences such as "no.", "etc.", "Jr.", "Sr.", "St.").
+  const ABBREV_END_RE = /\b(?:dr|mr|mrs|ms|prof|rev|vs|e\.g|i\.e)\.$/i;
+  const markerRe = /\x00PRONOUN_(\w+)\x00/g;
 
-  // Replace remaining markers with lowercase
-  const remainingRe = /\x00PRONOUN_(\w+)\x00/g;
-  result = result.replace(remainingRe, (_, role: PronounRole) => {
+  result = result.replace(markerRe, (fullMatch, role: PronounRole, offset: number) => {
     const value = set[role] || '';
-    return applyCapitalization(value, 'lower');
+    const before = result.slice(0, offset);
+
+    // Strip any trailing whitespace and opening quotes/parens immediately before the marker
+    const trimmedBefore = before.replace(/[\s"'‘“(\[]+$/, '');
+    let isSentenceStart = false;
+
+    if (trimmedBefore.length === 0) {
+      isSentenceStart = true;
+    } else if (/[\r\n]/.test(before.slice(trimmedBefore.length))) {
+      isSentenceStart = true;
+    } else {
+      // Strip closing quotes/parens after terminal punctuation (e.g. `He said "Hi." {{subject}}`)
+      const withoutCloseQuote = trimmedBefore.replace(/["'’”)\]]+$/, '');
+      if (/[!?]$/.test(withoutCloseQuote)) {
+        isSentenceStart = true;
+      } else if (/\.$/.test(withoutCloseQuote) && !ABBREV_END_RE.test(withoutCloseQuote)) {
+        isSentenceStart = true;
+      }
+    }
+
+    return applyCapitalization(value, isSentenceStart ? 'title' : 'lower');
   });
 
   return result;

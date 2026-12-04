@@ -13,11 +13,11 @@
       "expected": {
         "first": "William",
         "last": "Gates",
-        "fullGiven": "Bill",
+        "nickname": "Bill",
         "suffix": "III",
         "middle": "Henry"
       },
-      "description": "New example"
+      "description": "Name with parenthesized nickname"
     },
     {
       "input": "Reverend Dr. David Jefferson, Sr., Esq.",
@@ -156,11 +156,12 @@
     },
     {
       "input": "Gabriel García Márquez",
+      "locale": "es",
       "expected": {
         "first": "Gabriel",
         "last": "García Márquez"
       },
-      "description": "Spanish compound surname"
+      "description": "Spanish compound surname (es locale)"
     },
     {
       "input": "Jean de La Fontaine",
@@ -313,7 +314,8 @@
       "input": "Alexandre Dumas d'Artagnan",
       "expected": {
         "first": "Alexandre",
-        "last": "Dumas d'Artagnan"
+        "middle": "Dumas",
+        "last": "d'Artagnan"
       },
       "description": "French author/character"
     },
@@ -479,7 +481,7 @@
         "firstLast": "Bob Richardson",
         "withMiddleInitial": "Bob Richardson",
         "formal": "Mr/Ms Richardson",
-        "initials": "BP"
+        "initials": "BR"
       },
       "description": "Simple name formatting"
     },
@@ -490,7 +492,7 @@
         "firstLast": "Bob William Richardson",
         "withMiddleInitial": "Bob W. Richardson",
         "formal": "Mr/Ms Richardson",
-        "initials": "BWP"
+        "initials": "BWR"
       },
       "description": "Name with middle name formatting"
     },
@@ -501,7 +503,7 @@
         "firstLast": "Dr. Bob William Richardson Jr.",
         "withMiddleInitial": "Dr. Bob W. Richardson Jr.",
         "formal": "Dr. Richardson",
-        "initials": "BWP"
+        "initials": "BWR"
       },
       "description": "Full name formatting"
     },
@@ -533,13 +535,13 @@
       "input": "Bob Richardson",
       "firstName": "Bob",
       "lastName": "Richardson",
-      "initials": "BP"
+      "initials": "BR"
     },
     {
       "input": "Dr. Bob William Richardson Jr.",
       "firstName": "Bob",
       "lastName": "Richardson",
-      "initials": "BWP"
+      "initials": "BWR"
     },
     {
       "input": "Mary Elizabeth Johnson",

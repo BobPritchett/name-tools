@@ -10,8 +10,17 @@ const CANDIDATE_RE = /"(?:[^"\\\r\n]|\\[^\r\n])+"@[^\s<>()[\]]+|[^\s<>()[\]]+@[^
 
 function isMailbox(address: string): boolean {
   if (!MAILBOX_RE.test(address)) return false;
-  const domain = address.slice(address.lastIndexOf('@') + 1);
-  return domain.length <= 253 && domain.split('.').every(label => label.length <= 63);
+  const atIdx = address.lastIndexOf('@');
+  const local = address.slice(0, atIdx);
+  const domain = address.slice(atIdx + 1);
+  if (local.length === 0 || local.length > 64) return false;
+  if (domain.length > 253) return false;
+  const labels = domain.split('.');
+  if (!labels.every(label => label.length <= 63)) return false;
+  // Top-level domain must contain at least one letter (reject all-numeric TLDs like user@foo.123)
+  const tld = labels[labels.length - 1];
+  if (!/\p{L}/u.test(tld)) return false;
+  return true;
 }
 
 function unquoteDisplay(display: string): string {
@@ -60,6 +69,11 @@ export function extractEmail(text: string): ExtractedEmail | null {
 
   const paren = trimmed.match(/^([^(]+)\s*\(([^)]+)\)\s*$/);
   if (paren && paren[1].includes('@')) return fromAddress(paren[2], paren[1].trim());
+  // Also support "Name (email@domain)" and "Name (Nick) (email@domain)" without leaving empty parentheses behind
+  const trailingEmailParen = trimmed.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (trailingEmailParen && !trailingEmailParen[1].includes('@') && trailingEmailParen[2].includes('@')) {
+    return fromAddress(trailingEmailParen[1], trailingEmailParen[2].trim());
+  }
 
   const candidates = [...trimmed.matchAll(CANDIDATE_RE)];
   if (candidates.length !== 1) return null;

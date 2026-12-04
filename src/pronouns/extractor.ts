@@ -1,88 +1,71 @@
 import type { PronounExtractionResult } from './types';
 import { parsePronounSpec, looksLikePronouns } from './parser';
 
-
 /**
- * Pattern for detecting pronouns in parentheses at the end of a name.
- * Matches: (he/him), (she/her), (they/them), etc.
+ * Pattern matching any parenthetical (...) or bracketed [...] annotation in a name string.
+ * Aligned with parseName() so both trailing and inline annotations and square brackets are supported.
  */
-const PRONOUN_SUFFIX_RE = /\s*\(([^)]+)\)\s*$/;
+const ANNOTATION_RE = /\s*(?:\(([^()]+)\)|\[([^\[\]]+)\])/g;
 
 /**
  * Extract pronouns from a name string if present.
  *
- * Looks for pronoun specifications in parentheses at the end of names:
+ * Looks for pronoun specifications in parentheses or square brackets anywhere in the name:
  * - "Alex Johnson (they/them)"
- * - "Sam Smith (he/his)"
- * - "Jordan Lee (she/her/hers)"
+ * - "Alex Johnson [they/them]"
+ * - "Alex (they/them) Johnson"
+ * - "Alex Johnson (they/them) (billing)"
  *
- * Does NOT extract non-pronoun parentheticals:
+ * Does NOT extract non-pronoun annotations:
  * - "John Smith (billing)" → not extracted
  * - "The Smith Family (cabin)" → not extracted
- *
- * @param nameWithPronouns - The name string potentially containing pronouns
- * @returns Object with cleaned name and optional pronouns
- *
- * @example
- * ```typescript
- * extractPronouns('Alex Johnson (they/them)');
- * // { name: 'Alex Johnson', pronouns: {...}, rawPronounSpec: 'they/them' }
- *
- * extractPronouns('John Smith (billing)');
- * // { name: 'John Smith (billing)' } - not extracted
- *
- * extractPronouns('Jane Doe');
- * // { name: 'Jane Doe' } - no pronouns found
- * ```
  */
 export function extractPronouns(nameWithPronouns: string): PronounExtractionResult {
   if (!nameWithPronouns) {
     return { name: '' };
   }
 
-  const match = nameWithPronouns.match(PRONOUN_SUFFIX_RE);
+  ANNOTATION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ANNOTATION_RE.exec(nameWithPronouns)) !== null) {
+    const rawSpec = (match[1] ?? match[2] ?? '').trim();
+    if (!rawSpec || !looksLikePronouns(rawSpec)) {
+      continue;
+    }
 
-  if (!match) {
-    return { name: nameWithPronouns };
+    try {
+      const pronouns = parsePronounSpec(rawSpec);
+      const before = nameWithPronouns.slice(0, match.index);
+      const after = nameWithPronouns.slice(match.index + match[0].length);
+      const cleanedName = `${before} ${after}`.replace(/\s+/g, ' ').trim();
+      return {
+        name: cleanedName,
+        pronouns,
+        rawPronounSpec: rawSpec,
+      };
+    } catch {
+      continue;
+    }
   }
 
-  const rawSpec = match[1].trim();
-  const potentialName = nameWithPronouns.slice(0, match.index!).trim();
-
-  // Check if it looks like pronouns
-  if (!looksLikePronouns(rawSpec)) {
-    return { name: nameWithPronouns };
-  }
-
-  // Try to parse as pronouns
-  try {
-    const pronouns = parsePronounSpec(rawSpec);
-    return {
-      name: potentialName,
-      pronouns,
-      rawPronounSpec: rawSpec,
-    };
-  } catch {
-    // Failed to parse - treat as non-pronoun parenthetical
-    return { name: nameWithPronouns };
-  }
+  return { name: nameWithPronouns };
 }
 
 /**
  * Check if a name string appears to contain pronouns.
- *
- * Useful for conditional logic without extracting.
- *
- * @param name - The name string to check
- * @returns true if the name appears to contain pronouns
  */
 export function hasPronouns(name: string): boolean {
   if (!name) return false;
 
-  const match = name.match(PRONOUN_SUFFIX_RE);
-  if (!match) return false;
-
-  return looksLikePronouns(match[1]);
+  ANNOTATION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ANNOTATION_RE.exec(name)) !== null) {
+    const rawSpec = (match[1] ?? match[2] ?? '').trim();
+    if (rawSpec && looksLikePronouns(rawSpec)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -91,18 +74,18 @@ export function hasPronouns(name: string): boolean {
  * Maps pronoun sets to gender hints:
  * - he/him → 'male'
  * - she/her → 'female'
- * - they/them, neopronouns → 'unknown'
- * - name-only, any → 'unknown'
- *
- * @param rawSpec - The raw pronoun spec string
- * @returns Gender hint or 'unknown'
+ * - they/them, mixed sets, neopronouns, invalid specs → 'unknown'
  */
 export function pronounsToGenderHint(
   rawSpec: string
 ): 'male' | 'female' | 'unknown' {
-  const set = parsePronounSpec(rawSpec || 'they');
-  if (set.acceptedSets) return 'unknown';
-  if (set.id === 'he') return 'male';
-  if (set.id === 'she') return 'female';
-  return 'unknown';
+  try {
+    const set = parsePronounSpec(rawSpec || 'they');
+    if (set.acceptedSets) return 'unknown';
+    if (set.id === 'he') return 'male';
+    if (set.id === 'she') return 'female';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }

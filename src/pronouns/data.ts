@@ -136,6 +136,7 @@ export const SPEC_ALIASES: Record<string, string> = {
   'he/his': 'he',
   'he/him/his': 'he',
   'he/him/his/his': 'he',
+  'he/him/his/himself': 'he',
   'he/him/his/his/himself': 'he',
 
   // she/her family
@@ -143,6 +144,7 @@ export const SPEC_ALIASES: Record<string, string> = {
   'she/hers': 'she',
   'she/her/hers': 'she',
   'she/her/her/hers': 'she',
+  'she/her/hers/herself': 'she',
   'she/her/her/hers/herself': 'she',
 
   // they/them family
@@ -151,12 +153,18 @@ export const SPEC_ALIASES: Record<string, string> = {
   'they/theirs': 'they',
   'they/them/their': 'they',
   'they/them/their/theirs': 'they',
+  'they/them/their/themselves': 'they',
+  'they/them/theirs/themselves': 'they',
+  'they/them/their/themself': 'they',
+  'they/them/theirs/themself': 'they',
   'they/them/their/theirs/themselves': 'they',
   'they/them/their/theirs/themself': 'they',
 
   // it/its family
   'it/its': 'it',
   'it/it/its': 'it',
+  'it/its/its/itself': 'it',
+  'it/it/its/itself': 'it',
   'it/it/its/its/itself': 'it',
 
   // Neopronouns - common short forms

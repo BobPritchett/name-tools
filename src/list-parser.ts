@@ -7,140 +7,169 @@ import { classifyName } from './classifier';
 import { extractEmail, hasEmail } from './email-extractor';
 import { isNameLikeToken } from './normalize';
 import { scanDelimiters } from './delimiters';
-import { extractPrefixes } from './person-parts';
+import {
+  extractPrefixes,
+  looksLikeKnownOrHeuristicSuffix,
+  looksLikeUnknownPostNominalChunk,
+} from './person-parts';
 import { matchLegalForm } from './data/legal-forms';
+import { isParticle, isMultiWordParticle } from './data/particles';
 import { isCommonFirstName } from './data/surnames';
 
+const HEADER_PREFIX_RE = /^(To|Cc|Bcc|From):\s*/i;
+
 /**
- * Split a recipient list into individual recipients
+ * Check if the current position is inside the query parameters of an unbracketed mailto: URI
+ * (e.g., "mailto:john@example.com?subject=Hello, World").
+ */
+function isInsideMailtoQuery(segmentBefore: string): boolean {
+  const trimmed = segmentBefore.trim();
+  return /^mailto:[^\s?]+\?/i.test(trimmed);
+}
+
+/**
+ * Split a recipient list into individual recipients.
  *
  * Supports:
  * - Semicolon separator (Outlook default, strong)
  * - Comma separator (weak, context-aware)
- * - Newline separator
+ * - Newline separator (\n, \r\n, \r)
  *
  * Respects:
- * - Quoted strings (don't split inside quotes)
- * - Angle brackets (don't split inside <>)
- * - Reversed names (don't split "Smith, John" on comma)
+ * - Quoted strings and angle/square/paren brackets
+ * - Unbracketed mailto: query strings
+ * - Reversed names ("Smith, John", "Smith, John, Jr.", "van der Berg, Jan")
+ * - Organization comma-legal forms ("Microsoft, Inc.")
  */
-function splitRecipients(input: string, protectedAt: boolean[]): string[] {
+function splitRecipients(input: string, protectedAt: boolean[], locale: string): string[] {
   const results: string[] = [];
   let start = 0;
+
   for (let i = 0; i < input.length; i++) {
     if (protectedAt[i]) continue;
     const char = input[i];
-    if (char === ';' || char === '\n' || char === ',' &&
-        !isReversedNameComma(input.slice(start, i), input.slice(i + 1))) {
+
+    if (char === '\r') {
+      results.push(input.slice(start, i));
+      if (input[i + 1] === '\n') i++;
+      start = i + 1;
+      continue;
+    }
+
+    if (char === '\n') {
       results.push(input.slice(start, i));
       start = i + 1;
+      continue;
+    }
+
+    const before = input.slice(start, i);
+    const after = input.slice(i + 1);
+    if (char === ';') {
+      // Only treat ';' as part of an unbracketed mailto: query when there is no whitespace after ';'
+      // and the following chunk does not contain another email address (so "mailto:a@x.com?subject=Hi; bob@x.com" splits).
+      const nextSemiChunk = after.split(/[;\r\n]/)[0];
+      if (isInsideMailtoQuery(before) && !/^\s/.test(after) && !hasEmail(nextSemiChunk)) {
+        continue;
+      }
+      results.push(before);
+      start = i + 1;
+      continue;
+    }
+
+    if (char === ',') {
+      const nextCommaChunk = after.split(/[,;\r\n]/)[0];
+      if (isInsideMailtoQuery(before) && !hasEmail(nextCommaChunk)) continue;
+      if (!isReversedNameComma(before, after, locale)) {
+        results.push(before);
+        start = i + 1;
+      }
     }
   }
+
   results.push(input.slice(start));
-  return results.map(r => r.trim().replace(/^(To|Cc|Bcc|From):\s*/i, '').trim()).filter(Boolean);
+  return results.map(r => r.trim().replace(HEADER_PREFIX_RE, '').trim()).filter(Boolean);
 }
 
 /**
- * Common suffix patterns that appear after comma in reversed names
+ * Check if a comma is part of a single entity (reversed name, trailing suffix, or comma-legal org)
+ * rather than a list separator between recipients.
  */
-const SUFFIX_PATTERN = /^(Jr\.?|Sr\.?|II|III|IV|V|VI|VII|VIII|Esq\.?|Ph\.?D\.?|M\.?D\.?|D\.?D\.?S\.?|D\.?O\.?|R\.?N\.?|CPA|MBA|JD|LLD|DDS|DO|RN)$/i;
-
-/**
- * Check if a comma is part of a reversed name (not a list separator)
- * "Smith, John" -> true (reversed name, don't split)
- * "Smith, John, Jr." -> true at both commas (reversed name with suffix)
- * "John Smith, Jane Doe" -> false at the comma (list separator)
- */
-function isReversedNameComma(before: string, after: string): boolean {
-  const beforeTrimmed = before.trim();
+function isReversedNameComma(before: string, after: string, locale: string = 'en'): boolean {
+  const beforeClean = before.trim().replace(HEADER_PREFIX_RE, '').trim();
   const afterTrimmed = after.trim();
 
-  // If before is empty, it's not a reversed name
-  if (!beforeTrimmed) return false;
+  if (!beforeClean || !afterTrimmed) return false;
 
   // A completed mailbox cannot be the surname portion of a reversed name.
-  if (hasEmail(beforeTrimmed)) return false;
+  if (hasEmail(beforeClean)) return false;
 
-  // Count tokens before comma (excluding commas from count)
-  const beforeTokens = beforeTrimmed.split(/[\s,]+/).filter(Boolean);
-
-  // If there's an email in the after part, it's probably a new recipient
-  if (hasEmail(afterTrimmed.split(/[,;\r\n]/)[0])) {
+  // If there's an email in the immediate next chunk, it's a new recipient.
+  const exactNextChunk = afterTrimmed.split(/[,;\r\n]/)[0].trim();
+  if (hasEmail(exactNextChunk)) {
     return false;
   }
 
-  // Get the first word after the current comma (might be "Inc." in "Microsoft, Inc.")
-  const exactNextChunk = afterTrimmed.split(/[,;\r\n]/)[0].trim();
-  
-  // Note: matchLegalForm returns a truthy LegalFormEntry if it matches any pattern for a legal suffix.
-  // If the text after the comma is a legal form (e.g. "Inc." in "Microsoft, Inc."),
-  // treat the comma as a joiner (not a separator) so the org name stays intact.
-  if (beforeTokens.length > 0 && matchLegalForm(exactNextChunk)) {
+  // If the text immediately after the comma is a legal form (e.g., "Inc." in "Microsoft, Inc."),
+  // keep the comma with the organization name.
+  if (matchLegalForm(exactNextChunk)) {
     return true;
   }
 
-  // Get the first word after the comma
-  const afterTokens = afterTrimmed.split(/[\s,;\r\n]+/).filter(Boolean);
-  const firstAfter = extractPrefixes([...afterTokens], {})[0];
-  if (!firstAfter) return false;
+  const beforeTokens = beforeClean.split(/[\s,]+/).filter(Boolean);
+  if (beforeTokens.length === 0) return false;
 
-  // Check if after is a suffix (Jr., Sr., III, etc.)
-  // This handles "Smith, John, Jr." - the comma before Jr.
-  if (SUFFIX_PATTERN.test(firstAfter)) {
+  // If the token immediately before the comma is a legal suffix ("Microsoft, Inc., Bob"), force split!
+  const lastBeforeToken = beforeTokens[beforeTokens.length - 1];
+  if (lastBeforeToken && matchLegalForm(lastBeforeToken)) {
+    return false;
+  }
+
+  // Check if the immediate next chunk is a person suffix (Jr., Sr., III, PhD, M.Sc., PMP, OBE, etc.)
+  const nextWords = exactNextChunk.split(/\s+/).filter(Boolean);
+  const firstNextWord = nextWords[0];
+  if (firstNextWord && (
+    looksLikeKnownOrHeuristicSuffix(firstNextWord, locale) ||
+    looksLikeKnownOrHeuristicSuffix(exactNextChunk, locale) ||
+    looksLikeUnknownPostNominalChunk(exactNextChunk)
+  )) {
     return true;
   }
 
-  // If before has 1-3 tokens (could be "Smith" or "Smith, John" or "van der Berg, Jan")
-  // and after starts with a name-like word, it might be a reversed name.
-  if (beforeTokens.length <= 3) {
-    // If the thing immediately before the comma is a legal suffix, force split.
-    // E.g. "Microsoft, Inc., Bob" -> Split here!
-    const lastBeforeToken = beforeTokens[beforeTokens.length - 1];
-    if (lastBeforeToken && matchLegalForm(lastBeforeToken)) {
-      return false;
-    }
-
-    // Check if after looks like a given name or suffix
-    if (isNameLikeToken(firstAfter)) {
-      // Heuristic: if before has 2+ tokens and the first token looks like a given name
-      // (e.g. "John Smith, Mary Jones"), this is probably a list separator, not a reversed name.
-      // Reversed names have the family name first (typically 1 token like "Smith, John").
-      if (beforeTokens.length >= 2 && afterTokens.length >= 2) {
-        const firstBeforeToken = beforeTokens[0];
-        // If both sides start with a common first name, it's a forward-order list
-        if (isCommonFirstName(firstBeforeToken) && isCommonFirstName(firstAfter)) {
-          return false;
-        }
-        // If both sides look like "Capitalized Capitalized" (Given Family), treat as list
-        if (isNameLikeToken(firstBeforeToken) && isNameLikeToken(beforeTokens[1]) &&
-            isNameLikeToken(firstAfter) && isNameLikeToken(afterTokens[1])) {
-          // But only if the first token of before doesn't look like a lone family name
-          // Check: if the second after-token is also name-like, it's likely "Given Family, Given Family"
-          // Exception: single-token before like "Smith" is more likely reversed
-          if (isCommonFirstName(firstBeforeToken) || isCommonFirstName(firstAfter)) {
-            return false;
-          }
-        }
-      }
-
-      // Check for subsequent commas (e.g. "Smith, John, Jr." pattern)
-      const commaIdx = afterTrimmed.indexOf(',');
-      if (commaIdx > 0 && commaIdx < 30) {
-        const afterComma = afterTrimmed.slice(commaIdx + 1).trim();
-        const nextWord = afterComma.split(/[\s,;\r\n]+/)[0];
-        if (nextWord && SUFFIX_PATTERN.test(nextWord)) {
-          return true;
-        }
-        const betweenCommas = afterTrimmed.slice(0, commaIdx).trim();
-        const namePattern = /^[A-Z][a-z]+(\s+[A-Z]\.?)?$/;
-        if (namePattern.test(betweenCommas)) {
-          return true;
-        }
-      }
-      return true;
-    }
+  // If `before` already contains a comma (e.g. "Smith, John" followed by ", Jane Doe")
+  // and `after` is NOT a suffix or legal form, then `before` is already a complete reversed name -> split!
+  if (beforeClean.includes(',')) {
+    return false;
   }
 
+  const afterTokens = exactNextChunk.split(/\s+/).filter(Boolean);
+  const firstAfter = extractPrefixes([...afterTokens], {}, locale)[0];
+  if (!firstAfter || !isNameLikeToken(firstAfter)) {
+    return false;
+  }
+
+  // Single-token left ("Smith, John", "Smith, Dr. John", "Smith, John Q.") -> reversed name
+  if (beforeTokens.length === 1) {
+    return true;
+  }
+
+  // Multi-token left with a lowercase or multi-word surname particle ("van der Berg, Jan", "Van der Berg, Dr. Jan")
+  // Note: capitalized single "Van" in "Van Morrison, Bob Dylan" is a given name, not a reversed particle.
+  if (beforeTokens.length <= 3 && (
+    (isParticle(beforeTokens[0]) && beforeTokens[0] === beforeTokens[0].toLowerCase()) ||
+    isMultiWordParticle(beforeTokens) !== null
+  )) {
+    return true;
+  }
+
+  // Multi-token left (e.g., "García Márquez, Gabriel") with a SINGLE-token right -> reversed compound surname
+  // Split if the first token is a common first name (e.g., "John Smith, Bob").
+  if (beforeTokens.length === 2 && afterTokens.length === 1 &&
+      !beforeTokens[0].includes('.') && !isCommonFirstName(beforeTokens[0])) {
+    return true;
+  }
+
+  // Two multi-word segments (e.g., "Jane Doe, Alice Johnson", "Dr. Alice Johnson, Dr. Jane Doe",
+  // "First National Bank, Jane Doe") -> default to splitting as separate recipients
   return false;
 }
 
@@ -162,22 +191,27 @@ export function parseNameList(
   const { protectedAt, warnings } = scanDelimiters(input);
   if (warnings.length) {
     // Keep every address in raw; extracting just one would silently lose recipients.
-    return [{ raw: input, meta: {
-      confidence: 0, reasons: [], warnings: warnings.map(w => w.message),
-      warningCodes: ['MALFORMED_RECIPIENT'], warningDetails: warnings,
-    } }];
+    return [{
+      raw: input,
+      meta: {
+        confidence: 0,
+        reasons: [],
+        warnings: warnings.map(w => w.message),
+        warningCodes: ['MALFORMED_RECIPIENT'],
+        warningDetails: warnings,
+      },
+    }];
   }
-  const recipients = splitRecipients(input, protectedAt);
+
+  const locale = options.locale ?? 'en';
+  const recipients = splitRecipients(input, protectedAt, locale);
   const results: ParsedRecipient[] = [];
 
   for (const recipientRaw of recipients) {
     const reasons: ReasonCode[] = [];
-
-    // Try to extract email
     const emailResult = extractEmail(recipientRaw);
 
     if (emailResult) {
-      // Has email - parse the display name
       const displayName = emailResult.displayName;
       reasons.push('HAS_EMAIL_OR_HANDLE');
 
@@ -191,14 +225,13 @@ export function parseNameList(
           meta: {
             confidence: entity.meta.confidence,
             confidenceDetail: entity.meta.confidenceDetail,
-            reasons: [...reasons, ...entity.meta.reasons],
+            reasons: Array.from(new Set([...reasons, ...entity.meta.reasons])),
             warnings: entity.meta.warnings,
             warningCodes: entity.meta.warningCodes,
             warningDetails: entity.meta.warningDetails,
           },
         });
       } else {
-        // Email only, no display name
         results.push({
           raw: recipientRaw,
           email: emailResult.email,
@@ -210,7 +243,6 @@ export function parseNameList(
         });
       }
     } else {
-      // No email - parse as name
       const entity = classifyName(recipientRaw, options);
       if (/@|mailto:|smtp:/i.test(recipientRaw)) {
         const warning = { code: 'INVALID_EMAIL' as const, message: 'Could not extract one complete mailbox; review the original input.' };

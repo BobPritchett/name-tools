@@ -1,5 +1,8 @@
 /**
- * Person detection module with reversed name support
+ * Unified person detection & parsing module.
+ * Supports forward names, reversed names, international particles,
+ * locale-aware conventions (en/fr/es), French ALL-CAPS surnames,
+ * opt-in given-name evidence, explicit inputOrder, and personParts overrides.
  */
 
 import type {
@@ -16,26 +19,68 @@ import type {
   NameToken,
   ParsedName,
 } from '../types';
-import { tokenize, isNameLikeToken } from '../normalize';
 import {
-  extractNickname, extractSuffixes, extractPrefixes, looksLikeKnownOrHeuristicSuffix,
-  looksLikeUnknownPostNominalChunk, PERSON_HONORIFIC_RE,
+  tokenize,
+  isNameLikeToken,
+  isAllCaps,
+  isAllCapsWord,
+  isMixedCaseWord,
+} from '../normalize';
+import {
+  extractNickname,
+  extractSuffixes,
+  extractPrefixes,
+  looksLikeKnownOrHeuristicSuffix,
+  looksLikeUnknownPostNominalChunk,
+  PERSON_HONORIFIC_RE,
 } from '../person-parts';
-import { isParticle, isMultiWordParticle } from '../data/particles';
+import { buildAffixTokens } from '../affixes';
+import {
+  isParticle,
+  isSurnameBoundaryParticle,
+  isMultiWordParticle,
+} from '../data/particles';
+import { getLocaleProfile, normalizeLocale } from '../locale';
 
-function looksLikeSuffixChunk(value: string): boolean {
-  if (PERSON_HONORIFIC_RE.test(value.trim())) return false;
-  const firstWord = value.trim().split(/\s+/)[0];
-  return looksLikeKnownOrHeuristicSuffix(firstWord) || looksLikeUnknownPostNominalChunk(value);
+const APOSTROPHE_PARTICLE_SURNAME_RE = /^(?:d|l|de|o)'[\p{Lu}\p{Lt}][\p{L}\p{M}-]*$/iu;
+const PLAIN_NAME_WORD_RE = /^[\p{L}\p{M}]+(?:['-][\p{L}\p{M}]+)*$/u;
+
+function isReversedFamilyToken(t: string): boolean {
+  return isNameLikeToken(t) || isParticle(t) || APOSTROPHE_PARTICLE_SURNAME_RE.test(t);
 }
 
-function looksLikeForwardNameWithCommaSuffix(parts: string[]): boolean {
-  if (parts.length < 2 || !parts.slice(1).every(looksLikeSuffixChunk)) {
+function looksLikeSuffixChunk(value: string, locale: string = 'en'): boolean {
+  if (PERSON_HONORIFIC_RE.test(value.trim())) return false;
+  const firstWord = value.trim().split(/\s+/)[0];
+  return looksLikeKnownOrHeuristicSuffix(firstWord, locale) || looksLikeUnknownPostNominalChunk(value);
+}
+
+function looksLikeForwardNameWithCommaSuffix(parts: string[], locale: string = 'en'): boolean {
+  if (parts.length < 2) return false;
+  const leftTokens = tokenize(parts[0]);
+  if (leftTokens.length === 0 || !leftTokens.every(t => isReversedFamilyToken(t))) {
     return false;
   }
-
-  const leftTokens = tokenize(parts[0]);
-  return leftTokens.length >= 2 && leftTokens.every(t => isNameLikeToken(t) || isParticle(t));
+  // For single-token left (mononym like "John, PhD" or "Madonna, III"), require unambiguous suffix
+  // evidence so reversed names like "Li, Ma", "Smith, John Jr.", or "Kennedy, J.F., Jr." are not misread.
+  if (leftTokens.length === 1) {
+    return parts.slice(1).every(p => {
+      const trimmed = p.trim();
+      if (PERSON_HONORIFIC_RE.test(trimmed)) return false;
+      const tokens = buildAffixTokens(trimmed, 'suffix', locale);
+      if (!tokens || tokens.length === 0 || !tokens.every(t => t.type !== 'other')) {
+        return false;
+      }
+      // Guard against title-case words that double as given names (e.g. "Ma" in "Li, Ma", "Do" in "Kim, Do")
+      return tokens.every(tok => {
+        if (tok.type === 'generational' || tok.type === 'dynasticNumber') return true;
+        if (tok.normalized === 'ESQ') return true;
+        const val = tok.value;
+        return /[.]/.test(val) || /[A-Z].*[A-Z]/.test(val);
+      });
+    });
+  }
+  return parts.slice(1).every(p => looksLikeSuffixChunk(p, locale));
 }
 
 export interface PersonDetectionResult {
@@ -111,13 +156,18 @@ function buildPersonTokens(parts: {
     }
   }
   if (parts.family) {
-    const particleSet = new Set((parts.particles ?? []).map(p => p.toLowerCase()));
-    for (const value of parts.family.split(/\s+/).filter(Boolean)) {
+    // Expand multi-word particle entries (e.g. ["de la"] -> 2 leading particle words)
+    const particleWordCount = (parts.particles ?? [])
+      .flatMap(p => p.split(/\s+/).filter(Boolean))
+      .length;
+    const familyWords = parts.family.split(/\s+/).filter(Boolean);
+    familyWords.forEach((value, idx) => {
+      const isLeadingParticle = idx < particleWordCount && isParticle(value);
       tokens.push({
-        type: particleSet.has(value.toLowerCase()) ? 'particle' : 'family',
+        type: isLeadingParticle ? 'particle' : 'family',
         value,
       });
-    }
+    });
   }
   if (parts.suffix) tokens.push({ type: 'suffix', value: parts.suffix });
   if (parts.nickname) tokens.push({ type: 'nickname', value: parts.nickname });
@@ -129,16 +179,102 @@ function familyPartsFrom(family: string | undefined): string[] | undefined {
   return parts && parts.length > 0 ? parts : undefined;
 }
 
-function findParticleSurnameStart(tokens: string[]): number | null {
-  let start: number | null = null;
+/**
+ * Extract leading particle strings from family name tokens (preserving case for single tokens).
+ */
+export function extractParticles(familyTokens: string[]): string[] {
+  const particles: string[] = [];
+  if (familyTokens.length < 2) return particles;
 
-  for (let i = tokens.length - 2; i >= 1; i--) {
-    if (isParticle(tokens[i])) {
-      start = i;
-      continue;
+  // Check for multi-word particles first
+  const multiWord = isMultiWordParticle(familyTokens);
+  if (multiWord) {
+    const wordCount = multiWord.split(' ').length;
+    if (wordCount < familyTokens.length) {
+      particles.push(multiWord);
+      return particles;
     }
-    if (start !== null) {
+  }
+
+  // Check individual leading particles (leaving at least 1 core surname token)
+  for (let i = 0; i < familyTokens.length - 1; i++) {
+    if (isParticle(familyTokens[i])) {
+      particles.push(familyTokens[i]);
+    } else {
       break;
+    }
+  }
+  return particles;
+}
+
+/**
+ * Find the start index of a particle-led or conjunction-linked surname by scanning backward
+ * from the penultimate token. Stops cleanly on non-particles so Spanish compound given names
+ * like "María del Carmen Smith" do not swallow "Carmen" into the surname.
+ * Also supports:
+ * - Index 0 ("van Gogh" -> surname-only)
+ * - Spanish conjunction "y"/"e" ("Pablo Ruiz y Picasso" -> "Ruiz y Picasso")
+ * - Prepositional double surnames ("José Maria de Eça de Queirós" -> "de Eça de Queirós")
+ */
+function findParticleSurnameStart(tokens: string[]): number | null {
+  if (tokens.length < 2) return null;
+
+  // Case 1: Spanish/Catalan conjunction "y" / "e" / "i" right before the final surname token
+  // e.g. "Pablo Ruiz y Picasso" -> surname starts at "Ruiz" (and any particles preceding "Ruiz")
+  const penultIdx = tokens.length - 2;
+  const penult = tokens[penultIdx];
+  if (tokens.length >= 3 && /^[yei]$/.test(penult) && penultIdx - 1 >= 1) {
+    let start = penultIdx - 1;
+    // Also attach any particles immediately before the first surname (e.g. "Juan de la Vega y Torres")
+    for (let i = start - 1; i >= 1; i--) {
+      const adjacent = isParticle(tokens[i + 1]) || (i > 0 && isParticle(tokens[i - 1]));
+      if (isSurnameBoundaryParticle(tokens[i], adjacent)) {
+        start = i;
+      } else {
+        break;
+      }
+    }
+    return start;
+  }
+
+  // Case 2: Contiguous surname particles directly before the final token.
+  // At index 0, only accept a particle when it is lowercase (e.g. "van Gogh", "de la Cruz")
+  // or part of a multi-word particle ("Van der Berg", "De la Cruz"), so capitalized given names
+  // like "Van Morrison", "Mac Jones", "Della Reese", "Des Lynam", and "Al Pacino" keep their given name.
+  let start: number | null = null;
+  for (let i = tokens.length - 2; i >= 0; i--) {
+    const prevIsParticle = i > 0 && isParticle(tokens[i - 1]);
+    const nextIsParticle = i + 1 < tokens.length - 1 && isParticle(tokens[i + 1]);
+    if (i === 0) {
+      const lowerAtZero = tokens[0] === tokens[0].toLowerCase();
+      const multiAtZero = isMultiWordParticle(tokens) !== null;
+      if ((lowerAtZero || multiAtZero) && isSurnameBoundaryParticle(tokens[0], nextIsParticle)) {
+        start = 0;
+      }
+      break;
+    }
+    if (isSurnameBoundaryParticle(tokens[i], prevIsParticle || nextIsParticle)) {
+      start = i;
+    } else {
+      break;
+    }
+  }
+
+  // Case 3: Prepositional compound surname: particle + Word + particle + Word
+  // e.g., "José Maria de Eça de Queirós" -> extends "de Queirós" back to "de Eça de Queirós"
+  if (start !== null && start >= 3) {
+    const candidateParticleIdx = start - 2;
+    const prevAdj = candidateParticleIdx > 0 && isParticle(tokens[candidateParticleIdx - 1]);
+    if (isSurnameBoundaryParticle(tokens[candidateParticleIdx], prevAdj)) {
+      start = candidateParticleIdx;
+      for (let i = start - 1; i >= 1; i--) {
+        const adj = isParticle(tokens[i + 1]) || (i > 0 && isParticle(tokens[i - 1]));
+        if (isSurnameBoundaryParticle(tokens[i], adj)) {
+          start = i;
+        } else {
+          break;
+        }
+      }
     }
   }
 
@@ -146,71 +282,151 @@ function findParticleSurnameStart(tokens: string[]): number | null {
 }
 
 /**
- * Try to parse as reversed name format: "Family, Given [Middle] [, Suffix]"
+ * Detect unambiguous ALL-CAPS surname blocks (French convention: "Jean DUPONT", "DUPONT Jean",
+ * "Jean-Pierre DE LA FONTAINE", "DE LA FONTAINE Jean-Pierre").
+ */
+function detectUppercaseSurname(
+  tokens: string[],
+  locale: string
+): { given: string; additionalGiven?: string; family: string; familyFirst: boolean } | null {
+  if (tokens.length < 2) return null;
+  const profile = getLocaleProfile(locale);
+
+  const isUpperSurnameToken = (t: string): boolean => !t.includes('.') && isAllCapsWord(t);
+  const isUpperOrParticle = (t: string): boolean => isUpperSurnameToken(t) || isParticle(t);
+  const isLowerMixedOrInitial = (t: string): boolean => isMixedCaseWord(t) || /^[\p{Lu}]\.?$/u.test(t);
+
+  // Check trailing ALL-CAPS block: "Jean DUPONT", "Jean-Pierre DE LA FONTAINE", "María GARCÍA LÓPEZ"
+  let trailStart = tokens.length;
+  while (trailStart > 1 && isUpperOrParticle(tokens[trailStart - 1])) {
+    trailStart--;
+  }
+  const trailing = tokens.slice(trailStart);
+  const leading = tokens.slice(0, trailStart);
+  if (
+    leading.length >= 1 &&
+    trailing.length >= 1 &&
+    trailing.some(isUpperSurnameToken) &&
+    leading.every(isLowerMixedOrInitial) &&
+    leading.some(isMixedCaseWord)
+  ) {
+    if (profile.preferUppercaseSurname || trailing.every(isUpperSurnameToken)) {
+      return {
+        given: leading[0],
+        additionalGiven: leading.length > 1 ? leading.slice(1).join(' ') : undefined,
+        family: trailing.join(' '),
+        familyFirst: false,
+      };
+    }
+  }
+
+  // Check leading ALL-CAPS block ("DUPONT Jean", "DE LA FONTAINE Jean-Pierre").
+  // Gate family-first reversal on locales that use ALL-CAPS surnames (e.g. French)
+  // so English names like "JD Vance", "AJ Brown", "DJ Khaled", or "BOB Smith" are never reversed.
+  if (profile.preferUppercaseSurname) {
+    let leadEnd = 0;
+    while (leadEnd < tokens.length - 1 && isUpperOrParticle(tokens[leadEnd])) {
+      leadEnd++;
+    }
+    const leadUpper = tokens.slice(0, leadEnd);
+    const restMixed = tokens.slice(leadEnd);
+    const leadLetters = leadUpper.join('').replace(/[^\p{L}]/gu, '');
+    if (
+      leadUpper.length >= 1 &&
+      restMixed.length >= 1 &&
+      leadUpper.some(isUpperSurnameToken) &&
+      leadLetters.length >= 3 &&
+      restMixed.every(isLowerMixedOrInitial) &&
+      restMixed.some(isMixedCaseWord)
+    ) {
+      return {
+        given: restMixed[0],
+        additionalGiven: restMixed.length > 1 ? restMixed.slice(1).join(' ') : undefined,
+        family: leadUpper.join(' '),
+        familyFirst: true,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Try to parse as reversed name format: "Family, Given [Middle] [Suffix] [, Suffix]"
  */
 function tryParseReversed(normalized: string, options: ParseOptions = {}): PersonDetectionResult | null {
+  const locale = options.locale ?? 'en';
   const components: ParsedName = {};
   const text = extractNickname(normalized, components);
   const { nickname, fullGiven, pronouns, annotations } = components;
 
-  // Split on commas
   const parts = text.split(',').map(p => p.trim()).filter(Boolean);
-
-  // Must have 2-4 comma-separated parts
-  if (parts.length < 2 || parts.length > 4) {
+  if (parts.length < 2 || parts.length > 6) {
     return null;
   }
 
-  if (looksLikeForwardNameWithCommaSuffix(parts)) {
+  // Forward name followed by comma suffix(es), including mononyms ("John, PhD", "Madonna, III", "John Smith, Jr.")
+  if (looksLikeForwardNameWithCommaSuffix(parts, locale)) {
     return null;
   }
 
   const reasons: ReasonCode[] = [];
+  if (fullGiven || pronouns || annotations?.length) {
+    reasons.push('HAS_PAREN_ANNOTATION');
+  }
 
-  // First part should be family name
+  // First part should be family name (supports particles, apostrophes like "d'Angelo", or all-lowercase "smith, john")
   const familyPart = parts[0];
-  if (!familyPart || !tokenize(familyPart).every(t => isNameLikeToken(t) || isParticle(t))) {
+  const familyPartTokens = tokenize(familyPart);
+  const allLowercase = normalized === normalized.toLowerCase();
+  const validFamilyTokens = familyPartTokens.length > 0 && familyPartTokens.every(t =>
+    isReversedFamilyToken(t) || (allLowercase && PLAIN_NAME_WORD_RE.test(t))
+  );
+  if (!validFamilyTokens) {
     return null;
   }
 
-  // Second part should contain given name (and maybe middle)
-  const givenPart = parts[1];
-  const givenTokens = extractPrefixes(tokenize(givenPart), components);
+  // Second part should contain given name (and maybe honorific, middle, or space-separated suffix like "Smith, John Jr.")
+  const givenPartComponents: ParsedName = {};
+  const givenPartClean = extractSuffixes(parts[1], givenPartComponents, locale);
+  const givenTokens = extractPrefixes(tokenize(givenPartClean), components, locale);
   const honorific = components.prefix;
   if (honorific) reasons.push('PERSON_HAS_HONORIFIC');
-  if (givenTokens.length === 0 || !isNameLikeToken(givenTokens[0])) {
+
+  const validFirstGiven = givenTokens.length > 0 && (
+    isNameLikeToken(givenTokens[0]) || (allLowercase && PLAIN_NAME_WORD_RE.test(givenTokens[0]))
+  );
+  if (!validFirstGiven) {
     return null;
   }
 
-  // Check for suffix in remaining parts
-  let suffix: string | undefined;
-  const remainingParts = parts.slice(2);
+  // Collect suffixes from both space-separated tail of parts[1] and remaining comma chunks
+  const suffixList: string[] = [];
+  if (givenPartComponents.suffix) {
+    suffixList.push(givenPartComponents.suffix);
+  }
 
+  const remainingParts = parts.slice(2);
   for (const part of remainingParts) {
     const firstWord = part.split(/\s+/)[0];
-    if (looksLikeKnownOrHeuristicSuffix(firstWord) || looksLikeUnknownPostNominalChunk(part)) {
-      suffix = suffix ? `${suffix}, ${part}` : part;
-      reasons.push('PERSON_HAS_SUFFIX');
+    if (looksLikeKnownOrHeuristicSuffix(firstWord, locale) || looksLikeUnknownPostNominalChunk(part)) {
+      suffixList.push(part);
     } else {
-      // Non-suffix in later comma position - might not be reversed name
       return null;
     }
   }
 
+  const suffix = suffixList.length > 0 ? suffixList.join(', ') : undefined;
+  if (suffix) reasons.push('PERSON_HAS_SUFFIX');
   reasons.push('PERSON_REVERSED_FORMAT');
 
-  // Parse given/middle from givenPart
   const given = givenTokens[0];
-  const middle = givenTokens.length > 1 ? givenTokens.slice(1).join(' ') : undefined;
+  const additionalGiven = givenTokens.length > 1 ? givenTokens.slice(1).join(' ') : undefined;
 
-  // Family might include particles (van, de, etc.)
-  const familyTokens = tokenize(familyPart);
   const family = familyPart;
-  const particles = extractParticles(familyTokens);
-
-  // Higher confidence if suffix detected
+  const particles = extractParticles(familyPartTokens);
   const confidence: Confidence = suffix ? 1 : 0.75;
-  const additionalGiven = middle;
+
   const tokens = buildPersonTokens({
     honorific,
     given,
@@ -251,31 +467,11 @@ function tryParseReversed(normalized: string, options: ParseOptions = {}): Perso
 }
 
 /**
- * Extract particle strings from family name tokens
- */
-function extractParticles(familyTokens: string[]): string[] {
-  const particles: string[] = [];
-  // Check for multi-word particles first
-  const multiWord = isMultiWordParticle(familyTokens);
-  if (multiWord) {
-    particles.push(multiWord);
-    return particles;
-  }
-  // Check individual tokens
-  for (const token of familyTokens) {
-    if (isParticle(token)) {
-      particles.push(token);
-    } else {
-      break; // Particles must be at the start of the family name
-    }
-  }
-  return particles;
-}
-
-/**
  * Parse standard (forward) name format
  */
 function parseStandardFormat(normalized: string, options: ParseOptions = {}): PersonDetectionResult {
+  const locale = options.locale ?? 'en';
+  const localeProfile = getLocaleProfile(locale);
   const reasons: ReasonCode[] = [];
   let confidence: Confidence = 0.5;
   let parseConfidence = 0.55;
@@ -284,8 +480,8 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
 
   const components: ParsedName = {};
   let text = extractNickname(normalized, components);
-  text = extractSuffixes(text, components);
-  const tokens = extractPrefixes(tokenize(text), components);
+  text = extractSuffixes(text, components, locale);
+  const tokens = extractPrefixes(tokenize(text), components, locale);
   const { prefix: honorific, nickname, suffix, fullGiven, pronouns, annotations } = components;
   if (honorific) {
     reasons.push('PERSON_HAS_HONORIFIC');
@@ -297,8 +493,8 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
   }
   if (fullGiven || pronouns || annotations?.length) reasons.push('HAS_PAREN_ANNOTATION');
 
-  // Now tokens should be: [given, ...middle, family] or just [given] or [family]
-  if (tokens.length === 0 || tokens.length === 1 && PERSON_HONORIFIC_RE.test(tokens[0])) {
+  // Reject empty or lone honorific tokens
+  if (tokens.length === 0 || (tokens.length === 1 && PERSON_HONORIFIC_RE.test(tokens[0]))) {
     return { isPerson: false, confidence: 0, reasons: [] };
   }
 
@@ -308,26 +504,40 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
   let middle: string | undefined;
   let additionalGiven: string | undefined;
   let family: string | undefined;
+  let reversed = false;
   let alternatives: PersonNameAlternative[] | undefined;
   let givenNameEvidence: GivenNameEvidenceMatch[] | undefined;
   let evidenceUsed = false;
 
   if (tokens.length === 1) {
-    // Single token - treat as given name (could also be family, but we default to given)
     given = tokens[0];
     reasons.push('AMBIGUOUS_SHORT_NAME');
     parseConfidence = 0.45;
   } else {
-    given = tokens[0];
-
     const particleStart = findParticleSurnameStart(tokens);
+    const upperSurname = (!options.inputOrder || options.inputOrder === 'auto') && !isAllCaps(text)
+      ? detectUppercaseSurname(tokens, locale)
+      : null;
+
     if (options.inputOrder === 'family-given') {
       family = tokens[0];
       given = tokens[1];
       additionalGiven = tokens.slice(2).join(' ') || undefined;
       middle = additionalGiven;
       parseConfidence = 1;
+    } else if (upperSurname) {
+      given = upperSurname.given;
+      additionalGiven = upperSurname.additionalGiven;
+      middle = additionalGiven;
+      family = upperSurname.family;
+      reversed = upperSurname.familyFirst;
+      parseConfidence = 0.9;
+    } else if (particleStart === 0) {
+      // Standalone particle-led surname (e.g. "van Gogh", "de la Cruz")
+      family = tokens.join(' ');
+      parseConfidence = 0.85;
     } else if (particleStart !== null) {
+      given = tokens[0];
       family = tokens.slice(particleStart).join(' ');
       if (particleStart > 1) {
         additionalGiven = tokens.slice(1, particleStart).join(' ');
@@ -335,18 +545,24 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
       }
       parseConfidence = 0.9;
     } else if (tokens.length === 2) {
+      given = tokens[0];
       family = tokens[1];
       parseConfidence = 0.9;
-    } else if (tokens.slice(1, -1).every(token => /^\p{Lu}\.$/u.test(token))) {
+    } else if (tokens.slice(1, -1).every(token => /^\p{Lu}\.?$/u.test(token))) {
+      // Dotted or undotted single-letter middle initial(s): "John Q. Smith", "Harry S Truman", "J. R. R. Tolkien"
+      given = tokens[0];
       additionalGiven = tokens.slice(1, -1).join(' ');
       middle = additionalGiven;
       family = tokens[tokens.length - 1];
       parseConfidence = 0.9;
     } else if (tokens.length === 3) {
+      given = tokens[0];
       const interior = tokens[1];
       const finalToken = tokens[2];
       givenNameEvidence = collectGivenNameEvidence(tokens, normalized, options, [1]);
       const interiorEvidence = evidenceAt(givenNameEvidence, 1);
+
+      const defaultCompound = localeProfile.preferCompoundFamily;
 
       alternatives = [
         {
@@ -354,13 +570,13 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
           given,
           additionalGiven: interior,
           family: finalToken,
-          confidence: interiorEvidence?.found ? 0.8 : 0.55,
+          confidence: interiorEvidence?.found ? 0.8 : defaultCompound ? 0.35 : 0.55,
         },
         {
           interpretation: 'given-compound-family',
           given,
           family: `${interior} ${finalToken}`,
-          confidence: interiorEvidence?.found === false ? 0.75 : 0.45,
+          confidence: interiorEvidence?.found === false ? 0.75 : defaultCompound ? 0.65 : 0.45,
         },
       ];
 
@@ -392,6 +608,23 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
           interior,
           1
         ));
+      } else if (defaultCompound) {
+        // Spanish locale default: 3 tokens -> given + 2-part compound surname (with review warnings)
+        family = `${interior} ${finalToken}`;
+        parseConfidence = 0.65;
+        formatConfidence = 0.9;
+        parseWarnings.push(makeWarning(
+          'AMBIGUOUS_MIDDLE_OR_FAMILY',
+          `Defaulted "${interior} ${finalToken}" to a compound family name for locale "${normalizeLocale(locale)}"; confirm if "${interior}" is an additional given name.`,
+          interior,
+          1
+        ));
+        parseWarnings.push(makeWarning(
+          'AMBIGUOUS_DOUBLE_SURNAME',
+          `The name may also be interpreted with "${interior}" as an additional given name.`,
+          interior,
+          1
+        ));
       } else {
         additionalGiven = interior;
         middle = interior;
@@ -418,22 +651,63 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
         ));
       }
     } else {
+      given = tokens[0];
       const interiorTokens = tokens.slice(1, -1);
       const interiorIndices = interiorTokens.map((_, offset) => offset + 1);
       givenNameEvidence = collectGivenNameEvidence(tokens, normalized, options, interiorIndices);
       const interiorEvidence = interiorTokens.map((_, offset) => evidenceAt(givenNameEvidence, offset + 1));
-      const allInteriorCheckedNotFound =
-        interiorEvidence.length > 0 && interiorEvidence.every(e => e?.found === false);
 
-      if (allInteriorCheckedNotFound) {
-        family = tokens.slice(1).join(' ');
+      // Check for a clean split point from found given names -> unfound surname tokens
+      // e.g. "José María García López" with María=true, García=false -> middle: "María", family: "García López"
+      let splitAt: number | null = null;
+      if (interiorEvidence.length > 0 && interiorEvidence.every(e => e !== undefined)) {
+        const firstNotFound = interiorEvidence.findIndex(e => e?.found === false);
+        if (firstNotFound !== -1 && interiorEvidence.slice(firstNotFound).every(e => e?.found === false)) {
+          splitAt = firstNotFound + 1; // index in `tokens`
+        }
+      }
+
+      alternatives = [
+        {
+          interpretation: 'given-additional-family',
+          given,
+          additionalGiven: interiorTokens.join(' '),
+          family: tokens[tokens.length - 1],
+          confidence: splitAt !== null ? 0.3 : 0.5,
+        },
+        {
+          interpretation: 'given-compound-family',
+          given,
+          additionalGiven: tokens.length === 4 ? tokens[1] : undefined,
+          family: tokens.length === 4 ? tokens.slice(2).join(' ') : tokens.slice(1).join(' '),
+          confidence: splitAt !== null ? 0.65 : 0.45,
+        },
+      ];
+
+      if (splitAt !== null) {
+        additionalGiven = splitAt > 1 ? tokens.slice(1, splitAt).join(' ') : undefined;
+        middle = additionalGiven;
+        family = tokens.slice(splitAt).join(' ');
         evidenceUsed = true;
         parseConfidence = 0.65;
+        formatConfidence = 0.85;
+        parseWarnings.push(makeWarning(
+          'AMBIGUOUS_MIDDLE_OR_FAMILY',
+          `Interpreted "${tokens.slice(splitAt).join(' ')}" as possible compound family-name text using first-name evidence.`,
+          tokens[splitAt],
+          splitAt
+        ));
+        parseWarnings.push(makeWarning(
+          'LOSSY_DISPLAY_RISK',
+          'Compact display should preserve ambiguous tokens unless a consumer override confirms boundaries.',
+          tokens[splitAt],
+          splitAt
+        ));
       } else {
         additionalGiven = interiorTokens.join(' ') || undefined;
         middle = additionalGiven;
         family = tokens[tokens.length - 1];
-        parseConfidence = tokens.length > 3 ? 0.5 : 0.55;
+        parseConfidence = 0.5;
         formatConfidence = 0.85;
         parseWarnings.push(makeWarning(
           'AMBIGUOUS_MIDDLE_OR_FAMILY',
@@ -504,7 +778,7 @@ function parseStandardFormat(normalized: string, options: ParseOptions = {}): Pe
       suffix,
       nickname,
       particles: particles.length > 0 ? particles : undefined,
-      reversed: false,
+      reversed,
       tokens: tokensOut,
       alternatives,
       givenNameEvidence,
@@ -521,15 +795,30 @@ export function detectPerson(normalized: string, options: ParseOptions = {}): Pe
     const additionalGiven = options.personParts.additionalGiven?.normalize('NFC').trim() || undefined;
     const family = options.personParts.family?.normalize('NFC').trim() || undefined;
     if (!given && !family) throw new Error('personParts requires a non-empty given or family name.');
-    const base = tryParseReversed(normalized) ?? parseStandardFormat(normalized);
-    const entity = { ...base.entity, kind: 'person' as const, given, middle: additionalGiven,
-      additionalGiven, family, familyParts: familyPartsFrom(family),
-      particles: family ? extractParticles(tokenize(family)) : undefined,
-      alternatives: undefined, givenNameEvidence: undefined };
+    const base = tryParseReversed(normalized, options) ?? parseStandardFormat(normalized, options);
+    const derivedParticles = family ? extractParticles(tokenize(family)) : [];
+    const entity = {
+      ...base.entity,
+      kind: 'person' as const,
+      given,
+      middle: additionalGiven,
+      additionalGiven,
+      family,
+      familyParts: familyPartsFrom(family),
+      particles: derivedParticles.length > 0 ? derivedParticles : undefined,
+      alternatives: undefined,
+      givenNameEvidence: undefined,
+    };
     entity.tokens = buildPersonTokens(entity);
-    return { isPerson: true, confidence: 1, confidenceDetail: { kind: 1, parse: 1, format: 1 },
-      reasons: base.reasons, entity };
+    return {
+      isPerson: true,
+      confidence: 1,
+      confidenceDetail: { kind: 1, parse: 1, format: 1 },
+      reasons: base.reasons.length > 0 ? base.reasons : ['PERSON_STANDARD_FORMAT'],
+      entity,
+    };
   }
+
   // First try reversed format
   const reversedResult = tryParseReversed(normalized, options);
   if (reversedResult) {
@@ -547,14 +836,16 @@ export function buildPersonEntity(
   result: PersonDetectionResult,
   raw: string,
   normalized: string,
-  locale: string = 'en'
+  locale: string = 'en',
+  extraReasons: ReasonCode[] = []
 ): PersonName {
+  const reasons = Array.from(new Set([...result.reasons, ...extraReasons]));
   const meta: ParseMeta = {
     raw,
     normalized,
     confidence: result.confidence,
     confidenceDetail: result.confidenceDetail,
-    reasons: result.reasons,
+    reasons,
     warnings: result.warnings,
     warningCodes: result.warningCodes,
     warningDetails: result.warningDetails,

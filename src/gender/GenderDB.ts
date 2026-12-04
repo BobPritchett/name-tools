@@ -40,6 +40,10 @@ export class GenderDB {
    * @param buffer - ArrayBuffer containing the binary trie data
    */
   constructor(buffer: ArrayBuffer) {
+    if (!buffer || buffer.byteLength < 8) {
+      throw new Error('Invalid gender data: buffer too small');
+    }
+
     // Validate header (little-endian format)
     const header = new DataView(buffer, 0, 8);
     const magic = header.getUint32(0, true); // little-endian
@@ -48,6 +52,10 @@ export class GenderDB {
     }
 
     this.nodeCount = header.getUint32(4, true); // little-endian
+    const expectedByteLength = 8 + this.nodeCount * 5;
+    if (buffer.byteLength < expectedByteLength) {
+      throw new Error('Invalid gender data: truncated buffer');
+    }
 
     // Nodes start at byte 8
     const nodesByteSize = this.nodeCount * 4;
@@ -71,10 +79,26 @@ export class GenderDB {
    * @returns GenderLookupResult with probability if found, or { found: false }
    */
   lookup(name: string): GenderLookupResult {
-    if (!name || name.length === 0) {
+    if (!name || typeof name !== 'string') {
+      return { found: false };
+    }
+    const trimmed = name.trim();
+    if (!trimmed) {
       return { found: false };
     }
 
+    const direct = this.lookupRaw(trimmed);
+    if (direct.found) return direct;
+
+    const ascii = stripDiacritics(trimmed);
+    if (ascii && ascii !== trimmed) {
+      return this.lookupRaw(ascii);
+    }
+
+    return { found: false };
+  }
+
+  private lookupRaw(name: string): GenderLookupResult {
     const upper = name.toUpperCase();
     let nodeIdx = 0;
 
@@ -182,10 +206,17 @@ export class GenderDB {
       return null;
     }
 
+    // Clamp threshold to [0.5, 1] so male/female bands never overlap
+    const safeThreshold = Number.isFinite(threshold) ? Math.min(1, Math.max(0.5, threshold)) : 0.8;
     const { maleProbability } = result;
-    if (maleProbability >= threshold) {
+    if (safeThreshold === 0.5) {
+      if (maleProbability > 0.5) return 'male';
+      if (maleProbability < 0.5) return 'female';
+      return 'unknown';
+    }
+    if (maleProbability >= safeThreshold) {
       return 'male';
-    } else if (maleProbability <= 1 - threshold) {
+    } else if (maleProbability <= 1 - safeThreshold) {
       return 'female';
     }
     return 'unknown';

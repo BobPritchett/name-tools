@@ -9,6 +9,53 @@ function isInList(list, value) {
   });
 }
 
+// src/locale.ts
+var FRENCH_RETAINED_FILING_PARTICLES = /* @__PURE__ */ new Set(["du", "des", "le", "la", "l'", "les"]);
+var PROFILES = {
+  en: {
+    language: "en",
+    conjunction: "and",
+    oxfordComma: true,
+    preferCompoundFamily: false,
+    preferUppercaseSurname: false
+  },
+  fr: {
+    language: "fr",
+    conjunction: "et",
+    oxfordComma: false,
+    preferCompoundFamily: false,
+    preferUppercaseSurname: true,
+    retainedFilingParticles: FRENCH_RETAINED_FILING_PARTICLES
+  },
+  es: {
+    language: "es",
+    conjunction: "y",
+    oxfordComma: false,
+    preferCompoundFamily: true,
+    preferUppercaseSurname: false
+  }
+};
+function normalizeLocale(locale) {
+  const first = Array.isArray(locale) ? locale[0] : locale;
+  if (!first || typeof first !== "string")
+    return "en";
+  const cleaned = first.trim().toLowerCase().replace(/_/g, "-");
+  if (!cleaned)
+    return "en";
+  const primary = cleaned.split("-")[0];
+  return primary || "en";
+}
+function getLocaleProfile(locale) {
+  const lang = normalizeLocale(locale);
+  if (Object.prototype.hasOwnProperty.call(PROFILES, lang)) {
+    return PROFILES[lang];
+  }
+  return {
+    ...PROFILES.en,
+    language: lang
+  };
+}
+
 // src/data/particles.ts
 var DUTCH_GERMAN = [
   "van",
@@ -27,8 +74,12 @@ var DUTCH_GERMAN = [
   "vom",
   "am",
   "im",
+  "op",
+  "aan",
+  "uit",
+  "voor",
+  "in",
   "von und zu"
-  // Complex German nobility particle
 ];
 var ROMANCE = [
   "la",
@@ -39,13 +90,20 @@ var ROMANCE = [
   "el",
   "al",
   "d'",
-  "de",
   "de'",
+  "l'",
   "del",
   "della",
   "dello",
   "degli",
   "dei",
+  "delle",
+  "dal",
+  "dalla",
+  "dallo",
+  "dagli",
+  "dai",
+  "dalle",
   "do",
   "du",
   "des",
@@ -56,7 +114,7 @@ var ROMANCE = [
   "e",
   "y",
   "i"
-  // Conjunctions (Spanish/Italian)
+  // Conjunctions (Spanish/Italian/Catalan)
 ];
 var CELTIC = [
   "mac",
@@ -64,44 +122,133 @@ var CELTIC = [
   "mhic",
   "mic",
   "o'",
-  "ua"
+  "ua",
+  "ap",
+  "ab",
+  "ni",
+  "n\xED",
+  "\xF3",
+  "nic"
 ];
 var SCANDINAVIAN = [
   "af",
-  "av",
-  "von"
+  "av"
 ];
-var PARTICLES = [
+var SEMITIC = [
+  "bin",
+  "ibn",
+  "bint",
+  "abu",
+  "ben",
+  "bat",
+  "bar"
+];
+var PARTICLES = Array.from(/* @__PURE__ */ new Set([
   ...DUTCH_GERMAN,
   ...ROMANCE,
   ...CELTIC,
-  ...SCANDINAVIAN
-];
+  ...SCANDINAVIAN,
+  ...SEMITIC
+]));
 var MULTI_WORD_PARTICLES = [
   "von und zu",
-  "de la",
-  "de los",
-  "de las",
+  "van het",
+  "van 't",
   "van der",
   "van den",
   "van de",
+  "von der",
+  "von dem",
+  "von den",
+  "op de",
+  "op den",
+  "op ten",
+  "in 't",
+  "aan de",
+  "de la",
+  "de l'",
+  "de los",
+  "de las",
   "de le",
   "da la"
 ];
+var LOWERCASE_PREFERRED_PARTICLES = /* @__PURE__ */ new Set([
+  "li",
+  "do",
+  "am",
+  "im",
+  "te",
+  "t",
+  "in",
+  "op",
+  "aan",
+  "uit",
+  "voor",
+  "ab",
+  "ap",
+  "ni",
+  "ben",
+  "bar",
+  "bat",
+  "e",
+  "y",
+  "i",
+  "ua"
+]);
 function isParticle(str) {
   if (/^\p{L}\.$/u.test(str) || /^\p{Lu}$/u.test(str))
     return false;
   return isInList(PARTICLES, str);
 }
+function isSurnameBoundaryParticle(word, hasAdjacentParticle = false) {
+  if (!isParticle(word))
+    return false;
+  const lower = word.toLowerCase().replace(/\./g, "").trim();
+  if (LOWERCASE_PREFERRED_PARTICLES.has(lower)) {
+    const isLowercase = word === word.toLowerCase();
+    if (isLowercase)
+      return true;
+    if (hasAdjacentParticle && /^(la|le|lo|los|las|der|den|de|het)$/i.test(lower))
+      return true;
+    return false;
+  }
+  return true;
+}
 function isMultiWordParticle(words) {
   const combined = words.join(" ").toLowerCase();
   for (const particle of MULTI_WORD_PARTICLES) {
-    if (combined === particle) {
+    if (combined === particle || combined.startsWith(particle + " ")) {
       return particle;
     }
-    if (combined.startsWith(particle + " ")) {
-      return particle;
+  }
+  return null;
+}
+function matchLeadingFamilyParticle(familyWords, locale) {
+  if (familyWords.length < 2)
+    return null;
+  const profile = getLocaleProfile(locale);
+  const lowerWords = familyWords.map((w) => w.toLowerCase());
+  for (const phrase of MULTI_WORD_PARTICLES) {
+    const pWords = phrase.split(" ");
+    if (pWords.length >= familyWords.length)
+      continue;
+    if (pWords.every((pw, idx) => lowerWords[idx] === pw)) {
+      const particle = familyWords.slice(0, pWords.length).join(" ");
+      const remainder = familyWords.slice(pWords.length);
+      const shouldIgnoreInFiling = !profile.retainedFilingParticles?.has(phrase);
+      return { particle, remainder, shouldIgnoreInFiling };
     }
+  }
+  let count = 0;
+  while (count < familyWords.length - 1 && isParticle(familyWords[count])) {
+    count++;
+  }
+  if (count > 0) {
+    const particle = familyWords.slice(0, count).join(" ");
+    const remainder = familyWords.slice(count);
+    const particleLower = particle.toLowerCase();
+    const shouldIgnoreInFiling = !profile.retainedFilingParticles?.has(particleLower);
+    return { particle, remainder, shouldIgnoreInFiling };
   }
   return null;
 }
@@ -280,18 +427,10 @@ function isCommonFirstName(str) {
 function normalizeAffixVariantForMatch(value) {
   return value.trim().replace(/^[,;:\s]+/, "").replace(/[,;:\s]+$/, "").replace(/\s+/g, " ").replace(/[\u2019\u2018\u02BC]/g, "'").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/\./g, "").toUpperCase().trim();
 }
-function buildAffixVariantIndex(entries, ctx) {
+function buildAffixVariantIndex(entries, ctx, locale = "en") {
   const map = /* @__PURE__ */ new Map();
-  for (const e of entries) {
-    if (e.ctx !== "both" && e.ctx !== ctx)
-      continue;
-    const candidates = [];
-    if (e.short)
-      candidates.push(e.short);
-    if (e.long)
-      candidates.push(e.long);
-    if (e.variants)
-      candidates.push(...e.variants);
+  const lang = (locale || "en").trim().toLowerCase().replace(/_/g, "-").split("-")[0] || "en";
+  const register = (e, candidates) => {
     for (const v of candidates) {
       const k = normalizeAffixVariantForMatch(v);
       if (!k)
@@ -299,6 +438,46 @@ function buildAffixVariantIndex(entries, ctx) {
       if (!map.has(k))
         map.set(k, e);
     }
+  };
+  for (const e of entries) {
+    if (e.ctx !== "both" && e.ctx !== ctx)
+      continue;
+    if (!e.locales || !e.locales.includes(lang))
+      continue;
+    const candidates = [];
+    if (e.localeVariants) {
+      candidates.push(...e.localeVariants);
+      if (e.short && e.localeVariants.some((v) => normalizeAffixVariantForMatch(v) === normalizeAffixVariantForMatch(e.short))) {
+        candidates.push(e.short);
+      }
+    } else {
+      if (e.short)
+        candidates.push(e.short);
+      if (e.long)
+        candidates.push(e.long);
+      if (e.variants)
+        candidates.push(...e.variants);
+    }
+    register(e, candidates);
+  }
+  for (const e of entries) {
+    if (e.ctx !== "both" && e.ctx !== ctx)
+      continue;
+    if (e.locales && !e.localeVariants && !e.locales.includes(lang))
+      continue;
+    const localeOnlyKeys = new Set(
+      (e.localeVariants ?? []).map(normalizeAffixVariantForMatch)
+    );
+    const candidates = [];
+    if (e.short && !localeOnlyKeys.has(normalizeAffixVariantForMatch(e.short))) {
+      candidates.push(e.short);
+    }
+    if (e.long && !localeOnlyKeys.has(normalizeAffixVariantForMatch(e.long))) {
+      candidates.push(e.long);
+    }
+    if (e.variants)
+      candidates.push(...e.variants);
+    register(e, candidates);
   }
   return map;
 }
@@ -325,15 +504,13 @@ var PREFIX_AFFIX_ENTRIES = [
   // Legal/professional (prefix usage varies; keep as tolerant input)
   { id: "atty", type: "professional", ctx: "prefix", short: "Atty.", long: "Attorney", variants: ["atty", "atty.", "attorney"] },
   { id: "lic", type: "professional", ctx: "prefix", short: "Lic.", long: "Licentiate", variants: ["lic", "lic.", "licentiate"] },
-  // Corporate designator; uncommon as a true name prefix, but supported for tolerance.
-  { id: "llc", type: "professional", ctx: "prefix", short: "LLC", variants: ["llc", "l.l.c."] },
   // ---------------------------------------------------------------------------
   // Clergy / religious (common in English + EU contexts)
   // ---------------------------------------------------------------------------
   { id: "rev", type: "religious", ctx: "prefix", short: "Rev.", long: "Reverend", variants: ["rev", "rev.", "reverend"] },
   { id: "revd", type: "religious", ctx: "prefix", short: "Revd", long: "Reverend", variants: ["revd", "revd.", "rev d", "rev. d."] },
   { id: "fr", type: "religious", ctx: "prefix", short: "Fr.", long: "Father", variants: ["fr", "fr.", "father"] },
-  { id: "sr_sister", type: "religious", ctx: "prefix", short: "Sr.", long: "Sister", variants: ["sr", "sr.", "sister"] },
+  { id: "sr_sister", type: "religious", ctx: "prefix", short: "Sr.", long: "Sister", variants: ["sister"], locales: ["en"], localeVariants: ["sr", "sr."] },
   { id: "br", type: "religious", ctx: "prefix", short: "Br.", long: "Brother", variants: ["br", "br.", "brother"] },
   { id: "rabbi", type: "religious", ctx: "prefix", short: "Rabbi", variants: ["rabbi"] },
   { id: "imam", type: "religious", ctx: "prefix", short: "Imam", variants: ["imam"] },
@@ -345,20 +522,21 @@ var PREFIX_AFFIX_ENTRIES = [
   { id: "archdeacon", type: "religious", ctx: "prefix", short: "Archdeacon", variants: ["archdeacon"] },
   { id: "archbishop", type: "religious", ctx: "prefix", short: "Archbishop", variants: ["archbishop"] },
   { id: "archbishop_emeritus", type: "religious", ctx: "prefix", short: "Archbishop Emeritus", variants: ["archbishop emeritus"] },
-  { id: "bishop", type: "religious", ctx: "prefix", short: "Bishop", variants: ["bishop"] },
+  { id: "bishop", type: "religious", ctx: "prefix", short: "Bishop", variants: ["bishop"], ambiguousGiven: true },
   { id: "bishop_emeritus", type: "religious", ctx: "prefix", short: "Bishop Emeritus", variants: ["bishop emeritus"] },
   { id: "suffragan_bishop", type: "religious", ctx: "prefix", short: "Suffragan Bishop", variants: ["suffragan bishop"] },
-  { id: "dom", type: "religious", ctx: "prefix", short: "Dom", variants: ["dom"] },
-  { id: "elder", type: "religious", ctx: "prefix", short: "Elder", variants: ["elder"] },
+  { id: "dom", type: "religious", ctx: "prefix", short: "Dom", variants: ["dom"], ambiguousGiven: true },
+  { id: "elder", type: "religious", ctx: "prefix", short: "Elder", variants: ["elder"], ambiguousGiven: true },
   { id: "brother_superior", type: "religious", ctx: "prefix", short: "Brother Superior", variants: ["brother superior"] },
   { id: "provincial", type: "religious", ctx: "prefix", short: "Provincial", variants: ["provincial"] },
   { id: "chaplain", type: "religious", ctx: "prefix", short: "Chaplain", variants: ["chaplain"] },
   { id: "chaplain_general", type: "religious", ctx: "prefix", short: "Chaplain General", variants: ["chaplain general"] },
   { id: "chaplain_in_chief", type: "religious", ctx: "prefix", short: "Chaplain-in-Chief", variants: ["chaplain-in-chief", "chaplain in chief"] },
+  { id: "the_reverend", type: "religious", ctx: "prefix", short: "The Rev.", long: "The Reverend", variants: ["the rev", "the rev.", "the reverend"] },
   { id: "most_reverend", type: "religious", ctx: "prefix", short: "Most Reverend", variants: ["most reverend"] },
   { id: "the_most_reverend", type: "religious", ctx: "prefix", short: "The Most Reverend", variants: ["the most reverend"] },
-  { id: "right_reverend", type: "religious", ctx: "prefix", short: "Right Reverend", variants: ["right reverend"] },
-  { id: "very_reverend", type: "religious", ctx: "prefix", short: "Very Reverend", variants: ["very reverend"] },
+  { id: "right_reverend", type: "religious", ctx: "prefix", short: "Right Reverend", variants: ["right reverend", "the right reverend", "the rt rev", "the rt. rev."] },
+  { id: "very_reverend", type: "religious", ctx: "prefix", short: "Very Reverend", variants: ["very reverend", "the very reverend"] },
   { id: "the_venerable", type: "religious", ctx: "prefix", short: "The Venerable", variants: ["the venerable"] },
   // Combined honorifics (common in fixtures and UK usage)
   { id: "rev_canon", type: "religious", ctx: "prefix", short: "Rev. Canon", long: "Reverend Canon", variants: ["rev canon", "rev. canon", "the reverend canon"] },
@@ -371,7 +549,7 @@ var PREFIX_AFFIX_ENTRIES = [
   { id: "sgt", type: "military", ctx: "prefix", short: "Sgt.", long: "Sergeant", variants: ["sgt", "sgt.", "sergeant"] },
   { id: "lt", type: "military", ctx: "prefix", short: "Lt.", long: "Lieutenant", variants: ["lt", "lt.", "lieutenant"] },
   { id: "capt", type: "military", ctx: "prefix", short: "Capt.", long: "Captain", variants: ["capt", "capt.", "cpt", "cpt.", "captain"] },
-  { id: "maj", type: "military", ctx: "prefix", short: "Maj.", long: "Major", variants: ["maj", "maj.", "major"] },
+  { id: "maj", type: "military", ctx: "prefix", short: "Maj.", long: "Major", variants: ["maj", "maj.", "major"], ambiguousVariants: ["major"] },
   { id: "col", type: "military", ctx: "prefix", short: "Col.", long: "Colonel", variants: ["col", "col.", "colonel"] },
   { id: "gen", type: "military", ctx: "prefix", short: "Gen.", long: "General", variants: ["gen", "gen.", "general"] },
   { id: "adm", type: "military", ctx: "prefix", short: "Adm.", long: "Admiral", variants: ["adm", "adm.", "admiral"] },
@@ -425,12 +603,12 @@ var PREFIX_AFFIX_ENTRIES = [
   { id: "lord_high_commissioner", type: "style", ctx: "prefix", short: "Lord High Commissioner", variants: ["lord high commissioner"] },
   { id: "lord_of_the_manor", type: "style", ctx: "prefix", short: "Lord of the Manor", variants: ["lord of the manor"] },
   { id: "lord_president_of_the_council", type: "style", ctx: "prefix", short: "Lord President of the Council", variants: ["lord president of the council"] },
-  { id: "duke", type: "style", ctx: "prefix", short: "Duke", variants: ["duke"] },
+  { id: "duke", type: "style", ctx: "prefix", short: "Duke", variants: ["duke"], ambiguousGiven: true },
   { id: "duchess", type: "style", ctx: "prefix", short: "Duchess", variants: ["duchess"] },
-  { id: "earl", type: "style", ctx: "prefix", short: "Earl", variants: ["earl"] },
-  { id: "baron", type: "style", ctx: "prefix", short: "Baron", variants: ["baron"] },
+  { id: "earl", type: "style", ctx: "prefix", short: "Earl", variants: ["earl"], ambiguousGiven: true },
+  { id: "baron", type: "style", ctx: "prefix", short: "Baron", variants: ["baron"], ambiguousGiven: true },
   { id: "baroness", type: "style", ctx: "prefix", short: "Baroness", variants: ["baroness"] },
-  { id: "count", type: "style", ctx: "prefix", short: "Count", variants: ["count"] },
+  { id: "count", type: "style", ctx: "prefix", short: "Count", variants: ["count"], ambiguousGiven: true },
   { id: "countess", type: "style", ctx: "prefix", short: "Countess", variants: ["countess"] },
   { id: "marquess", type: "style", ctx: "prefix", short: "Marquess", variants: ["marquess"] },
   { id: "marquis", type: "style", ctx: "prefix", short: "Marquis", variants: ["marquis"] },
@@ -475,16 +653,16 @@ var PREFIX_AFFIX_ENTRIES = [
   },
   { id: "his_excellency", type: "style", ctx: "prefix", short: "His Excellency", variants: ["his excellency"] },
   { id: "her_excellency", type: "style", ctx: "prefix", short: "Her Excellency", variants: ["her excellency"] },
-  { id: "he_abbrev", type: "style", ctx: "prefix", short: "HE", long: "His/Her Excellency", variants: ["he", "h.e.", "h.e"] },
-  { id: "hma", type: "style", ctx: "prefix", short: "HMA", long: "His/Her Majesty\u2019s Ambassador", variants: ["hma"] },
-  { id: "kc_prefix", type: "professional", ctx: "prefix", short: "KC", long: "King\u2019s Counsel", variants: ["kc", "king's counsel", "kings counsel"] },
+  { id: "he_abbrev", type: "style", ctx: "prefix", short: "HE", long: "His/Her Excellency", variants: ["he", "h.e.", "h.e"], requireUpperOrDotted: true },
+  { id: "hma", type: "style", ctx: "prefix", short: "HMA", long: "His/Her Majesty\u2019s Ambassador", variants: ["hma"], requireUpperOrDotted: true },
+  { id: "kc_prefix", type: "professional", ctx: "prefix", short: "KC", long: "King\u2019s Counsel", variants: ["kc", "king's counsel", "kings counsel"], requireUpperOrDotted: true },
   // Royalty (canonical apostrophe used in some titles)
   { id: "her_majesty", type: "style", ctx: "prefix", short: "Her Majesty", variants: ["her majesty"] },
   { id: "his_majesty", type: "style", ctx: "prefix", short: "His Majesty", variants: ["his majesty"] },
   { id: "her_grace", type: "style", ctx: "prefix", short: "Her Grace", variants: ["her grace"] },
   { id: "his_grace", type: "style", ctx: "prefix", short: "His Grace", variants: ["his grace"] },
-  { id: "prince", type: "style", ctx: "prefix", short: "Prince", variants: ["prince"] },
-  { id: "princess", type: "style", ctx: "prefix", short: "Princess", variants: ["princess"] },
+  { id: "prince", type: "style", ctx: "prefix", short: "Prince", variants: ["prince"], ambiguousGiven: true },
+  { id: "princess", type: "style", ctx: "prefix", short: "Princess", variants: ["princess"], ambiguousGiven: true },
   { id: "prince_consort", type: "style", ctx: "prefix", short: "Prince Consort", variants: ["prince consort"] },
   { id: "princess_royal", type: "style", ctx: "prefix", short: "Princess Royal", variants: ["princess royal"] },
   {
@@ -499,7 +677,7 @@ var PREFIX_AFFIX_ENTRIES = [
     type: "style",
     ctx: "prefix",
     short: "His Majesty\u2019s Counsel",
-    variants: ["his majesty's counsel", "his majesty\u2019s counsel", "hma counsel"]
+    variants: ["his majesty's counsel", "his majesty\u2019s counsel"]
   },
   // ---------------------------------------------------------------------------
   // Civic / diplomatic / political / academic / institutional (English-speaking)
@@ -518,7 +696,7 @@ var PREFIX_AFFIX_ENTRIES = [
   { id: "minister", type: "style", ctx: "prefix", short: "Minister", variants: ["minister"] },
   { id: "minister_of_state", type: "style", ctx: "prefix", short: "Minister of State", variants: ["minister of state"] },
   { id: "senator", type: "style", ctx: "prefix", short: "Senator", variants: ["senator"] },
-  { id: "chief", type: "style", ctx: "prefix", short: "Chief", variants: ["chief"] },
+  { id: "chief", type: "style", ctx: "prefix", short: "Chief", variants: ["chief"], ambiguousGiven: true },
   { id: "chief_constable", type: "style", ctx: "prefix", short: "Chief Constable", variants: ["chief constable"] },
   { id: "speaker_of_the_house", type: "style", ctx: "prefix", short: "Speaker of the House", variants: ["speaker of the house"] },
   { id: "sheriff", type: "style", ctx: "prefix", short: "Sheriff", variants: ["sheriff"] },
@@ -526,13 +704,13 @@ var PREFIX_AFFIX_ENTRIES = [
   { id: "churchwarden", type: "style", ctx: "prefix", short: "Churchwarden", variants: ["churchwarden"] },
   { id: "headmaster", type: "style", ctx: "prefix", short: "Headmaster", variants: ["headmaster"] },
   { id: "headmistress", type: "style", ctx: "prefix", short: "Headmistress", variants: ["headmistress"] },
-  { id: "dean", type: "style", ctx: "prefix", short: "Dean", variants: ["dean"] },
+  { id: "dean", type: "style", ctx: "prefix", short: "Dean", variants: ["dean"], ambiguousGiven: true },
   { id: "dean_emeritus", type: "style", ctx: "prefix", short: "Dean Emeritus", variants: ["dean emeritus"] },
   { id: "fellow", type: "style", ctx: "prefix", short: "Fellow", variants: ["fellow"] },
   { id: "provost", type: "style", ctx: "prefix", short: "Provost", variants: ["provost"] },
   { id: "provost_academic", type: "style", ctx: "prefix", short: "Provost (academic)", variants: ["provost (academic)", "provost academic"] },
   { id: "warden", type: "style", ctx: "prefix", short: "Warden", variants: ["warden"] },
-  { id: "master", type: "style", ctx: "prefix", short: "Master", variants: ["master"] },
+  { id: "master", type: "style", ctx: "prefix", short: "Master", variants: ["master"], ambiguousGiven: true },
   { id: "master_of_arts", type: "style", ctx: "prefix", short: "Master of Arts", variants: ["master of arts"] },
   { id: "master_of_the_rolls", type: "style", ctx: "prefix", short: "Master of the Rolls", variants: ["master of the rolls"] },
   { id: "rector", type: "style", ctx: "prefix", short: "Rector", variants: ["rector"] },
@@ -548,7 +726,7 @@ var PREFIX_AFFIX_ENTRIES = [
   // Judicial (UK/IE/US common)
   // ---------------------------------------------------------------------------
   { id: "judge", type: "judicial", ctx: "prefix", short: "Judge", variants: ["judge"] },
-  { id: "justice", type: "judicial", ctx: "prefix", short: "Justice", variants: ["justice"] },
+  { id: "justice", type: "judicial", ctx: "prefix", short: "Justice", variants: ["justice"], ambiguousGiven: true },
   { id: "chief_justice", type: "judicial", ctx: "prefix", short: "Chief Justice", variants: ["chief justice"] },
   { id: "lord_chief_justice", type: "judicial", ctx: "prefix", short: "Lord Chief Justice", variants: ["lord chief justice"] },
   { id: "lord_justice", type: "judicial", ctx: "prefix", short: "Lord Justice", variants: ["lord justice"] },
@@ -576,7 +754,7 @@ var PREFIX_AFFIX_ENTRIES = [
   { id: "prof_and_mrs", type: "style", ctx: "prefix", short: "Prof & Mrs", variants: ["prof & mrs", "prof and mrs"] },
   { id: "prof_and_rev", type: "style", ctx: "prefix", short: "Prof & Rev", variants: ["prof & rev", "prof and rev"] },
   { id: "prof_dame", type: "style", ctx: "prefix", short: "Prof Dame", variants: ["prof dame"] },
-  { id: "prof_dr", type: "style", ctx: "prefix", short: "Prof Dr", variants: ["prof dr"] },
+  { id: "prof_dr", type: "style", ctx: "prefix", short: "Prof. Dr.", variants: ["prof dr", "prof. dr", "prof. dr."] },
   { id: "rev_and_mrs", type: "style", ctx: "prefix", short: "Rev & Mrs", variants: ["rev & mrs", "rev and mrs"] },
   { id: "sir_and_lady", type: "style", ctx: "prefix", short: "Sir & Lady", variants: ["sir & lady", "sir and lady"] },
   { id: "capt_and_mrs", type: "style", ctx: "prefix", short: "Capt. & Mrs.", variants: ["capt & mrs", "capt and mrs", "capt. & mrs.", "capt. and mrs."] },
@@ -587,33 +765,46 @@ var PREFIX_AFFIX_ENTRIES = [
   // European Union — common civil honorifics (local-language)
   // NOTE: canonical forms are local-language display forms. Matching folds diacritics.
   // ---------------------------------------------------------------------------
-  // French (FR/BE/LU)
-  { id: "fr_monsieur", type: "honorific", ctx: "prefix", short: "M.", long: "Monsieur", variants: ["m", "m.", "monsieur"] },
+  // French (FR/BE/LU/CA)
+  { id: "fr_monsieur", type: "honorific", ctx: "prefix", short: "M.", long: "Monsieur", variants: ["monsieur"], locales: ["fr"], localeVariants: ["m", "m."] },
   { id: "fr_madame", type: "honorific", ctx: "prefix", short: "Mme", long: "Madame", variants: ["mme", "mme.", "madame"] },
   { id: "fr_mademoiselle", type: "honorific", ctx: "prefix", short: "Mlle", long: "Mademoiselle", variants: ["mlle", "mlle.", "mademoiselle"] },
+  { id: "fr_maitre", type: "professional", ctx: "prefix", short: "Me", long: "Ma\xEEtre", variants: ["maitre", "ma\xEEtre"], locales: ["fr"], localeVariants: ["me", "me."] },
+  { id: "fr_prof", type: "honorific", ctx: "prefix", short: "Pr", long: "Professeur", variants: ["professeur", "professeure"], locales: ["fr"], localeVariants: ["pr", "pr."] },
+  { id: "fr_messieurs", type: "honorific", ctx: "prefix", short: "MM.", long: "Messieurs", variants: ["mm."], locales: ["fr"], localeVariants: ["mm"] },
+  { id: "fr_mesdemoiselles", type: "honorific", ctx: "prefix", short: "Mlles", long: "Mesdemoiselles", variants: ["mlles", "mlles.", "mesdemoiselles"] },
+  { id: "fr_m_et_mme", type: "honorific", ctx: "prefix", short: "M. et Mme", variants: ["m. et mme", "m et mme", "m. & mme", "m & mme", "monsieur et madame"] },
   // German (DE/AT)
   { id: "de_herr", type: "honorific", ctx: "prefix", short: "Herr", variants: ["herr"] },
   { id: "de_frau", type: "honorific", ctx: "prefix", short: "Frau", variants: ["frau"] },
-  { id: "de_dr", type: "honorific", ctx: "prefix", short: "Dr.", long: "Doktor", variants: ["dr", "dr.", "doktor"] },
-  { id: "de_prof", type: "honorific", ctx: "prefix", short: "Prof.", long: "Professor", variants: ["prof", "prof.", "professor"] },
+  { id: "de_dr", type: "honorific", ctx: "prefix", short: "Dr.", long: "Doktor", variants: ["doktor"], locales: ["de"], localeVariants: ["dr", "dr."] },
+  { id: "de_prof", type: "honorific", ctx: "prefix", short: "Prof.", long: "Professor", variants: ["professor"], locales: ["de"], localeVariants: ["prof", "prof."] },
   { id: "de_ing", type: "professional", ctx: "prefix", short: "Ing.", long: "Ingenieur", variants: ["ing", "ing.", "ingenieur", "ingenieurin"] },
-  // Spanish (ES)
-  { id: "es_senor", type: "honorific", ctx: "prefix", short: "Sr.", long: "Se\xF1or", variants: ["sr", "sr.", "senor", "se\xF1or"] },
+  // Spanish (ES/LATAM)
+  { id: "es_senor", type: "honorific", ctx: "prefix", short: "Sr.", long: "Se\xF1or", variants: ["senor", "se\xF1or"], locales: ["es"], localeVariants: ["sr", "sr."] },
   { id: "es_senora", type: "honorific", ctx: "prefix", short: "Sra.", long: "Se\xF1ora", variants: ["sra", "sra.", "senora", "se\xF1ora"] },
   { id: "es_senorita", type: "honorific", ctx: "prefix", short: "Srta.", long: "Se\xF1orita", variants: ["srta", "srta.", "senorita", "se\xF1orita"] },
-  { id: "es_don", type: "style", ctx: "prefix", short: "Don", variants: ["don"] },
-  { id: "es_dona", type: "style", ctx: "prefix", short: "Do\xF1a", variants: ["dona", "do\xF1a"] },
+  { id: "es_dra", type: "honorific", ctx: "prefix", short: "Dra.", long: "Doctora", variants: ["dra", "dra.", "doctora"] },
+  { id: "es_profa", type: "honorific", ctx: "prefix", short: "Profa.", long: "Profesora", variants: ["profa", "profa.", "profesora"] },
+  { id: "es_arq", type: "professional", ctx: "prefix", short: "Arq.", long: "Arquitecto", variants: ["arquitecto", "arquitecta"], locales: ["es"], localeVariants: ["arq", "arq."] },
+  { id: "es_abg", type: "professional", ctx: "prefix", short: "Abg.", long: "Abogado", variants: ["abogado", "abogada"], locales: ["es"], localeVariants: ["abg", "abg."] },
+  { id: "es_sres", type: "honorific", ctx: "prefix", short: "Sres.", long: "Se\xF1ores", variants: ["sres", "sres.", "senores", "se\xF1ores"] },
+  { id: "es_sras", type: "honorific", ctx: "prefix", short: "Sras.", long: "Se\xF1oras", variants: ["sras", "sras.", "senoras", "se\xF1oras"] },
+  { id: "es_dres", type: "honorific", ctx: "prefix", short: "Dres.", long: "Doctores", variants: ["dres", "dres.", "doctores"] },
+  { id: "es_sr_y_sra", type: "honorific", ctx: "prefix", short: "Sr. y Sra.", variants: ["sr. y sra.", "sr y sra", "sr. & sra.", "sr & sra", "senor y senora", "se\xF1or y se\xF1ora"] },
+  { id: "es_don", type: "style", ctx: "prefix", short: "Don", variants: ["don"], locales: ["es", "pt", "it"] },
+  { id: "es_dona", type: "style", ctx: "prefix", short: "Do\xF1a", variants: ["do\xF1a"], locales: ["es", "pt"], localeVariants: ["dona"] },
   // Portuguese (PT)
-  { id: "pt_senhor", type: "honorific", ctx: "prefix", short: "Sr.", long: "Senhor", variants: ["sr", "sr.", "senhor"] },
-  { id: "pt_senhora", type: "honorific", ctx: "prefix", short: "Sra.", long: "Senhora", variants: ["sra", "sra.", "senhora"] },
-  { id: "pt_doutor", type: "honorific", ctx: "prefix", short: "Dr.", long: "Doutor", variants: ["dr", "dr.", "doutor", "doutora"] },
+  { id: "pt_senhor", type: "honorific", ctx: "prefix", short: "Sr.", long: "Senhor", variants: ["senhor"], locales: ["pt"], localeVariants: ["sr", "sr."] },
+  { id: "pt_senhora", type: "honorific", ctx: "prefix", short: "Sra.", long: "Senhora", variants: ["senhora"], locales: ["pt"], localeVariants: ["sra", "sra."] },
+  { id: "pt_doutor", type: "honorific", ctx: "prefix", short: "Dr.", long: "Doutor", variants: ["doutor", "doutora"], locales: ["pt"], localeVariants: ["dr", "dr."] },
   // Italian (IT)
   { id: "it_signore", type: "honorific", ctx: "prefix", short: "Sig.", long: "Signore", variants: ["sig", "sig.", "signore"] },
   { id: "it_signora", type: "honorific", ctx: "prefix", short: "Sig.ra", long: "Signora", variants: ["sig.ra", "sigra", "signora"] },
   { id: "it_signorina", type: "honorific", ctx: "prefix", short: "Sig.na", long: "Signorina", variants: ["sig.na", "signorina"] },
   { id: "it_dottore", type: "honorific", ctx: "prefix", short: "Dott.", long: "Dottore", variants: ["dott", "dott.", "dottore"] },
   { id: "it_dottoressa", type: "honorific", ctx: "prefix", short: "Dott.ssa", long: "Dottoressa", variants: ["dott.ssa", "dottsa", "dottoressa"] },
-  { id: "it_professore", type: "honorific", ctx: "prefix", short: "Prof.", long: "Professore", variants: ["prof", "prof.", "professore"] },
+  { id: "it_professore", type: "honorific", ctx: "prefix", short: "Prof.", long: "Professore", variants: ["professore"], locales: ["it"], localeVariants: ["prof", "prof."] },
   { id: "it_professoressa", type: "honorific", ctx: "prefix", short: "Prof.ssa", long: "Professoressa", variants: ["prof.ssa", "profssa", "professoressa"] },
   // Dutch (NL/BE)
   { id: "nl_de_heer", type: "honorific", ctx: "prefix", short: "Dhr.", long: "De heer", variants: ["dhr", "dhr.", "de heer"] },
@@ -624,19 +815,18 @@ var PREFIX_AFFIX_ENTRIES = [
   { id: "se_fru", type: "honorific", ctx: "prefix", short: "Fru", variants: ["fru"] },
   { id: "se_fr\xF6ken", type: "honorific", ctx: "prefix", short: "Fr\xF6ken", variants: ["froken", "fr\xF6ken"] },
   // Danish (DK) / Norwegian (NO)
-  { id: "dk_hr", type: "honorific", ctx: "prefix", short: "Hr.", long: "Herr", variants: ["hr", "hr.", "herr"] },
+  { id: "dk_hr", type: "honorific", ctx: "prefix", short: "Hr.", long: "Herr", variants: ["herr"], locales: ["da", "no", "dk"], localeVariants: ["hr", "hr."] },
   { id: "dk_fru", type: "honorific", ctx: "prefix", short: "Fru", variants: ["fru"] },
-  { id: "no_hr", type: "honorific", ctx: "prefix", short: "Hr.", variants: ["hr", "hr."] },
+  { id: "no_hr", type: "honorific", ctx: "prefix", short: "Hr.", locales: ["no"], localeVariants: ["hr", "hr."] },
   { id: "no_fru", type: "honorific", ctx: "prefix", short: "Fru", variants: ["fru"] },
-  // Polish (PL)
-  { id: "pl_pan", type: "honorific", ctx: "prefix", short: "Pan", variants: ["pan"] },
-  { id: "pl_pani", type: "honorific", ctx: "prefix", short: "Pani", variants: ["pani"] },
-  // Czech (CZ) / Slovak (SK)
-  { id: "cz_pan", type: "honorific", ctx: "prefix", short: "Pan", variants: ["pan"] },
-  { id: "cz_pani", type: "honorific", ctx: "prefix", short: "Pan\xED", variants: ["pani", "pan\xED"] },
-  // Greek (GR) — common abbreviations (ASCII-friendly variants included)
-  { id: "gr_kyr", type: "honorific", ctx: "prefix", short: "\u03BA.", long: "\u039A\u03CD\u03C1\u03B9\u03BF\u03C2", variants: ["k", "k.", "\u03BA", "\u03BA.", "\u03BA\u03C5\u03C1\u03B9\u03BF\u03C2", "\u03BA\u03CD\u03C1\u03B9\u03BF\u03C2"] },
-  { id: "gr_kyria", type: "honorific", ctx: "prefix", short: "\u03BA\u03B1.", long: "\u039A\u03C5\u03C1\u03AF\u03B1", variants: ["ka", "ka.", "\u03BA\u03B1", "\u03BA\u03B1.", "\u03BA\u03C5\u03C1\u03B9\u03B1", "\u03BA\u03C5\u03C1\u03AF\u03B1"] }
+  // Polish (PL) / Czech (CZ) / Slovak (SK)
+  { id: "pl_pan", type: "honorific", ctx: "prefix", short: "Pan", variants: ["pan"], locales: ["pl", "cs", "sk"] },
+  { id: "pl_pani", type: "honorific", ctx: "prefix", short: "Pani", variants: ["pani"], locales: ["pl"] },
+  { id: "cz_pan", type: "honorific", ctx: "prefix", short: "Pan", variants: ["pan"], locales: ["cs", "sk"] },
+  { id: "cz_pani", type: "honorific", ctx: "prefix", short: "Pan\xED", variants: ["pan\xED"], locales: ["cs", "sk"], localeVariants: ["pani"] },
+  // Greek (GR/EL)
+  { id: "gr_kyr", type: "honorific", ctx: "prefix", short: "\u03BA.", long: "\u039A\u03CD\u03C1\u03B9\u03BF\u03C2", variants: ["\u03BA", "\u03BA.", "\u03BA\u03C5\u03C1\u03B9\u03BF\u03C2", "\u03BA\u03CD\u03C1\u03B9\u03BF\u03C2"], locales: ["el", "gr"], localeVariants: ["k", "k."] },
+  { id: "gr_kyria", type: "honorific", ctx: "prefix", short: "\u03BA\u03B1.", long: "\u039A\u03C5\u03C1\u03AF\u03B1", variants: ["\u03BA\u03B1", "\u03BA\u03B1.", "\u03BA\u03C5\u03C1\u03B9\u03B1", "\u03BA\u03C5\u03C1\u03AF\u03B1"], locales: ["el", "gr"], localeVariants: ["ka", "ka."] }
 ];
 var SUFFIX_AFFIX_ENTRIES = [
   { id: "jr", type: "generational", ctx: "suffix", short: "Jr.", variants: ["jr", "jr."] },
@@ -710,8 +900,22 @@ var SUFFIX_AFFIX_ENTRIES = [
 
 // src/affixes.ts
 var ROMAN_NUMERALS = /* @__PURE__ */ new Set(["II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]);
-var PREFIX_INDEX = buildAffixVariantIndex(PREFIX_AFFIX_ENTRIES, "prefix");
-var SUFFIX_INDEX = buildAffixVariantIndex(SUFFIX_AFFIX_ENTRIES, "suffix");
+var PREFIX_INDEX_CACHE = /* @__PURE__ */ new Map();
+var SUFFIX_INDEX_CACHE = /* @__PURE__ */ new Map();
+function getAffixIndex(ctx, locale = "en") {
+  const lang = normalizeLocale(locale);
+  const cache = ctx === "prefix" ? PREFIX_INDEX_CACHE : SUFFIX_INDEX_CACHE;
+  let index = cache.get(lang);
+  if (!index) {
+    index = buildAffixVariantIndex(
+      ctx === "prefix" ? PREFIX_AFFIX_ENTRIES : SUFFIX_AFFIX_ENTRIES,
+      ctx,
+      lang
+    );
+    cache.set(lang, index);
+  }
+  return index;
+}
 var HONORIFIC = /* @__PURE__ */ new Set(["MR", "MRS", "MS", "MISS", "MX", "DR", "PROF", "SIR", "DAME"]);
 var STYLE_PHRASES = /* @__PURE__ */ new Set([
   "THE HON",
@@ -751,22 +955,24 @@ var JUDICIAL = /* @__PURE__ */ new Set(["JUDGE", "JUSTICE"]);
 var PROFESSIONAL = /* @__PURE__ */ new Set(["ESQ", "CPA", "CFA", "PE", "RN", "DDS"]);
 var EDUCATION = /* @__PURE__ */ new Set(["PHD", "MD", "JD", "MBA", "MS", "MA", "BS", "BA", "DVM"]);
 var POSTNOMINAL_HONOR = /* @__PURE__ */ new Set(["OBE", "MBE", "CBE", "KBE", "DBE"]);
-var SPLITTABLE_WORDS = /* @__PURE__ */ new Set([
+var SPLITTABLE_PREFIX_WORDS = /* @__PURE__ */ new Set([
   ...HONORIFIC,
   ...NOBILITY_AND_ROYALTY,
   ...RELIGIOUS,
   ...MILITARY,
   ...JUDICIAL,
+  "HON"
+  // allow splitting "The Hon Dr" once style phrase is handled
+]);
+var SPLITTABLE_SUFFIX_WORDS = /* @__PURE__ */ new Set([
   ...PROFESSIONAL,
   ...EDUCATION,
   ...POSTNOMINAL_HONOR,
   "JR",
   "SR",
-  ...ROMAN_NUMERALS,
-  "HON"
-  // allow splitting "The Hon Dr" once style phrase is handled
+  ...ROMAN_NUMERALS
 ]);
-for (const entry of [...PREFIX_AFFIX_ENTRIES, ...SUFFIX_AFFIX_ENTRIES]) {
+for (const entry of PREFIX_AFFIX_ENTRIES) {
   const candidates = [];
   if (entry.short)
     candidates.push(entry.short);
@@ -774,10 +980,28 @@ for (const entry of [...PREFIX_AFFIX_ENTRIES, ...SUFFIX_AFFIX_ENTRIES]) {
     candidates.push(entry.long);
   if (entry.variants)
     candidates.push(...entry.variants);
+  if (entry.localeVariants)
+    candidates.push(...entry.localeVariants);
   for (const c of candidates) {
     const k = normalizeAffixVariantForMatch(c);
     if (k && !k.includes(" "))
-      SPLITTABLE_WORDS.add(k);
+      SPLITTABLE_PREFIX_WORDS.add(k);
+  }
+}
+for (const entry of SUFFIX_AFFIX_ENTRIES) {
+  const candidates = [];
+  if (entry.short)
+    candidates.push(entry.short);
+  if (entry.long)
+    candidates.push(entry.long);
+  if (entry.variants)
+    candidates.push(...entry.variants);
+  if (entry.localeVariants)
+    candidates.push(...entry.localeVariants);
+  for (const c of candidates) {
+    const k = normalizeAffixVariantForMatch(c);
+    if (k && !k.includes(" "))
+      SPLITTABLE_SUFFIX_WORDS.add(k);
   }
 }
 var MULTIWORD_PREFIX_PHRASES = (() => {
@@ -797,6 +1021,8 @@ var MULTIWORD_PREFIX_PHRASES = (() => {
       add(entry.long);
     if (entry.variants)
       entry.variants.forEach(add);
+    if (entry.localeVariants)
+      entry.localeVariants.forEach(add);
   }
   phrases.sort((a, b) => b.len - a.len);
   const seen = /* @__PURE__ */ new Set();
@@ -827,56 +1053,74 @@ function looksAbbreviated(value, normalizedKey) {
     return false;
   return /^[A-Z]{2,5}$/.test(normalizedKey);
 }
+function satisfiesCaseConstraint(value, entry) {
+  if (!entry.requireUpperOrDotted)
+    return true;
+  if (value.includes(" "))
+    return true;
+  if (/[.]/.test(value))
+    return true;
+  const letters = value.replace(/[^\p{L}]/gu, "");
+  return letters.length > 0 && letters === letters.toUpperCase();
+}
 function classifyType(normalizedKey, ctx) {
-  if (ROMAN_NUMERALS.has(normalizedKey) && ctx === "suffix")
-    return "dynasticNumber";
-  if (/^(JR|SR)$/.test(normalizedKey))
-    return "generational";
+  if (ctx === "suffix") {
+    if (ROMAN_NUMERALS.has(normalizedKey))
+      return "dynasticNumber";
+    if (/^(JR|SR)$/.test(normalizedKey))
+      return "generational";
+    if (EDUCATION.has(normalizedKey))
+      return "education";
+    if (PROFESSIONAL.has(normalizedKey))
+      return "professional";
+    if (POSTNOMINAL_HONOR.has(normalizedKey))
+      return "postnominalHonor";
+    if (normalizedKey.includes(" ")) {
+      if (/\b(PHD|MBA|MD|JD)\b/.test(normalizedKey))
+        return "education";
+      if (/\b(ESQ|CPA|RN|PE)\b/.test(normalizedKey))
+        return "professional";
+    }
+    return "other";
+  }
   if (NOBILITY_AND_ROYALTY.has(normalizedKey))
     return "style";
-  if (EDUCATION.has(normalizedKey))
-    return "education";
-  if (PROFESSIONAL.has(normalizedKey))
-    return "professional";
-  if (POSTNOMINAL_HONOR.has(normalizedKey))
-    return "postnominalHonor";
   if (MILITARY.has(normalizedKey))
     return "military";
   if (JUDICIAL.has(normalizedKey))
     return "judicial";
-  if (normalizedKey === "SR" && ctx === "prefix")
-    return "religious";
   if (RELIGIOUS.has(normalizedKey))
     return "religious";
   if (HONORIFIC.has(normalizedKey))
     return "honorific";
   if (STYLE_PHRASES.has(normalizedKey))
     return "style";
-  if (ctx === "prefix" && normalizedKey.includes(" ")) {
-    const k = normalizedKey;
-    if (/\b(EXCELLENCY|HONOURABLE|HON)\b/.test(k))
+  if (normalizedKey.includes(" ")) {
+    if (/\b(EXCELLENCY|HONOURABLE|HON)\b/.test(normalizedKey))
       return "style";
-    if (/\b(JUDGE|JUSTICE)\b/.test(k))
+    if (/\b(JUDGE|JUSTICE)\b/.test(normalizedKey))
       return "judicial";
-    if (/\b(RABBI|IMAM|REVEREND|SISTER|BROTHER|FATHER)\b/.test(k))
+    if (/\b(RABBI|IMAM|REVEREND|SISTER|BROTHER|FATHER)\b/.test(normalizedKey))
       return "religious";
-    if (/\b(ADMIRAL|MARSHAL|GENERAL|COLONEL|CAPTAIN|LIEUTENANT|SERGEANT)\b/.test(k)) {
+    if (/\b(ADMIRAL|MARSHAL|GENERAL|COLONEL|CAPTAIN|LIEUTENANT|SERGEANT)\b/.test(normalizedKey)) {
       return "military";
     }
   }
-  if (ctx === "suffix" && normalizedKey.includes(" ")) {
-    const k = normalizedKey;
-    if (/\b(PHD|MBA|MD|JD)\b/.test(k))
-      return "education";
-    if (/\b(ESQ|CPA|RN|PE)\b/.test(k))
-      return "professional";
-  }
   return "other";
 }
-function classifyAffixToken(value, ctx) {
+function lookupPrefixEntry(value, locale = "en") {
   const v = collapseSpaces(stripEdgePunctuation(value));
   const { normalizedKey } = normalizeAffix(v);
-  const entry = (ctx === "prefix" ? PREFIX_INDEX : SUFFIX_INDEX).get(normalizedKey);
+  const entry = getAffixIndex("prefix", locale).get(normalizedKey);
+  if (!entry || !satisfiesCaseConstraint(v, entry))
+    return void 0;
+  return entry;
+}
+function classifyAffixToken(value, ctx, locale = "en") {
+  const v = collapseSpaces(stripEdgePunctuation(value));
+  const { normalizedKey } = normalizeAffix(v);
+  const rawEntry = getAffixIndex(ctx, locale).get(normalizedKey);
+  const entry = rawEntry && satisfiesCaseConstraint(v, rawEntry) ? rawEntry : void 0;
   const type = entry ? entry.type : classifyType(normalizedKey, ctx);
   const isAbbrev = looksAbbreviated(v, normalizedKey);
   const requiresCommaBefore = ctx === "suffix" && (type === "generational" || type === "professional" || type === "education" || type === "postnominalHonor" || normalizedKey === "ESQ");
@@ -930,6 +1174,7 @@ function splitAffixToAtomicParts(value, ctx) {
   const raw = collapseSpaces(value);
   if (!raw)
     return [];
+  const splittable = ctx === "prefix" ? SPLITTABLE_PREFIX_WORDS : SPLITTABLE_SUFFIX_WORDS;
   const delimiterSplit = raw.split(/[;,/]+/g).map((s) => s.trim()).filter(Boolean).flatMap((chunk) => {
     if (ctx === "suffix") {
       return chunk.split(/\band\b/gi).map((s) => s.trim()).filter(Boolean);
@@ -944,11 +1189,6 @@ function splitAffixToAtomicParts(value, ctx) {
       continue;
     }
     const normalizedWords = words.map((w) => normalizeAffix(w).normalizedKey.replace(/\s+/g, " "));
-    const allSplittable = normalizedWords.every((w) => SPLITTABLE_WORDS.has(w));
-    if (allSplittable) {
-      out.push(...words);
-      continue;
-    }
     let i = 0;
     while (i < words.length) {
       if (ctx === "prefix") {
@@ -965,12 +1205,12 @@ function splitAffixToAtomicParts(value, ctx) {
         i += styleLen;
         continue;
       }
-      if (SPLITTABLE_WORDS.has(normalizedWords[i])) {
+      if (splittable.has(normalizedWords[i])) {
         out.push(words[i]);
         i += 1;
         continue;
       }
-      const nextSplittableIdx = normalizedWords.findIndex((w, idx) => idx > i && SPLITTABLE_WORDS.has(w));
+      const nextSplittableIdx = normalizedWords.findIndex((w, idx) => idx > i && splittable.has(w));
       if (nextSplittableIdx > i) {
         out.push(words.slice(i, nextSplittableIdx).join(" "));
         i = nextSplittableIdx;
@@ -982,16 +1222,31 @@ function splitAffixToAtomicParts(value, ctx) {
   }
   return out.map(stripEdgePunctuation).map(collapseSpaces).filter(Boolean);
 }
-function buildAffixTokens(displayValue, ctx) {
+function buildAffixTokens(displayValue, ctx, locale = "en") {
   if (!displayValue)
     return void 0;
   const parts = splitAffixToAtomicParts(displayValue, ctx);
   if (parts.length === 0)
     return void 0;
-  return parts.map((p) => classifyAffixToken(p, ctx));
+  return parts.map((p) => classifyAffixToken(p, ctx, locale));
 }
 
 // src/normalize.ts
+var TIGHT_BRAND_AMPERSANDS = /* @__PURE__ */ new Set([
+  "H&M",
+  "P&G",
+  "S&P",
+  "R&D",
+  "Q&A",
+  "B&B",
+  "M&A",
+  "D&B",
+  "L&G",
+  "C&A",
+  "A&W",
+  "A&E",
+  "M&S"
+]);
 function normalizeInput(raw) {
   if (!raw)
     return "";
@@ -999,8 +1254,20 @@ function normalizeInput(raw) {
   s = s.replace(/\s+/g, " ");
   s = s.replace(/[\u201c\u201d]/g, '"');
   s = s.replace(/[\u2018\u2019\u02bc]/g, "'");
-  s = s.replace(/\s*&\s*/g, " & ");
-  s = s.replace(/\s*\+\s*/g, " + ");
+  s = s.replace(/(\S*)(\s*)&(\s*)(\S*)/g, (match, left, spL, spR, right) => {
+    if (!spL && !spR && /^[A-Z]{1,2}$/.test(left) && /^[A-Z]{1,2}$/.test(right)) {
+      if (left.length === 2 || right.length === 2 || TIGHT_BRAND_AMPERSANDS.has(match)) {
+        return match;
+      }
+    }
+    return `${left} & ${right}`;
+  });
+  s = s.split(" ").map((token) => {
+    if (token.includes("@"))
+      return token;
+    return token.replace(/\+/g, " + ");
+  }).join(" ");
+  s = s.replace(/\s+/g, " ").trim();
   s = s.replace(/[,\s]+$/g, "");
   return s;
 }
@@ -1017,13 +1284,33 @@ function tokenize(text) {
   return text.split(/\s+/).filter(Boolean);
 }
 function isNameLikeToken(token) {
-  if (/^([A-Z]\.?)+$/.test(token))
+  if (/^([\p{Lu}]\.)+$/u.test(token) || /^([\p{Lu}]\.?)+$/u.test(token))
     return true;
   return /^[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}]*(?:['-][\p{L}\p{M}]+)*$/u.test(token);
 }
+function isAllCapsWord(token) {
+  const letters = token.replace(/[^\p{L}]/gu, "");
+  return letters.length >= 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase();
+}
+function isMixedCaseWord(token) {
+  const letters = token.replace(/[^\p{L}]/gu, "");
+  return letters.length >= 2 && letters !== letters.toUpperCase() && letters !== letters.toLowerCase();
+}
+function stripAnnotationsForClassification(text) {
+  return text.replace(/\s*\([^()]*\)\s*/g, " ").replace(/\s*\[[^\[\]]*\]\s*/g, " ").replace(/\s+/g, " ").trim();
+}
+function stripCareOfClause(text) {
+  const match = text.match(/(?:,\s*(?:c\/o|care\s+of:?|attn\.?:?|attention:?)|\s+(?:c\/o|attn\.?:|care\s+of:|attention:))\s+(.+)$/i);
+  if (!match)
+    return { main: text };
+  const main = text.slice(0, match.index).replace(/[,\s]+$/, "").trim();
+  if (!main)
+    return { main: text };
+  return { main, careOf: match[1].trim() };
+}
 function isAllCaps(text) {
-  const letters = text.replace(/[^a-zA-Z]/g, "");
-  return letters.length > 0 && letters === letters.toUpperCase();
+  const letters = text.replace(/[^\p{L}]/gu, "");
+  return letters.length > 0 && letters === letters.toUpperCase() && letters !== letters.toLowerCase();
 }
 function hasAtSymbol(text) {
   return text.includes("@");
@@ -1042,7 +1329,7 @@ function stripLeadingThe(text) {
   return text.replace(/^the\s+/i, "");
 }
 function hasPluralSurnameEnding(text) {
-  return /\b[A-Z][a-z]+(s|es)\s*$/i.test(text);
+  return /[\p{Lu}\p{Lt}][\p{L}\p{M}'-]+(?:s|es)\s*$/iu.test(text);
 }
 
 // src/pronouns/data.ts
@@ -1167,12 +1454,14 @@ var SPEC_ALIASES = {
   "he/his": "he",
   "he/him/his": "he",
   "he/him/his/his": "he",
+  "he/him/his/himself": "he",
   "he/him/his/his/himself": "he",
   // she/her family
   "she/her": "she",
   "she/hers": "she",
   "she/her/hers": "she",
   "she/her/her/hers": "she",
+  "she/her/hers/herself": "she",
   "she/her/her/hers/herself": "she",
   // they/them family
   "they/them": "they",
@@ -1180,11 +1469,17 @@ var SPEC_ALIASES = {
   "they/theirs": "they",
   "they/them/their": "they",
   "they/them/their/theirs": "they",
+  "they/them/their/themselves": "they",
+  "they/them/theirs/themselves": "they",
+  "they/them/their/themself": "they",
+  "they/them/theirs/themself": "they",
   "they/them/their/theirs/themselves": "they",
   "they/them/their/theirs/themself": "they",
   // it/its family
   "it/its": "it",
   "it/it/its": "it",
+  "it/its/its/itself": "it",
+  "it/it/its/itself": "it",
   "it/it/its/its/itself": "it",
   // Neopronouns - common short forms
   "ze/hir": "ze-hir",
@@ -1212,21 +1507,31 @@ var SPEC_ALIASES = {
 function normalizeSpec(spec) {
   return spec.trim().toLowerCase().replace(/\s+/g, " ").replace(/\s*\/\s*/g, "/");
 }
+var MIXED_SUBJECT_IDS = /* @__PURE__ */ new Set(["he", "she", "they", "it"]);
 function mixedSets(norm) {
-  const tokens = norm.split("/");
-  let ids = [];
-  if (tokens.length > 1 && tokens.every((t) => ["he", "she", "they", "it"].includes(t))) {
-    ids = tokens;
-  } else if (tokens.length >= 4 && tokens.length % 2 === 0) {
-    for (let i = 0; i < tokens.length; i += 2) {
-      const pair = tokens.slice(i, i + 2).join("/");
-      if (!Object.prototype.hasOwnProperty.call(SPEC_ALIASES, pair))
-        return void 0;
-      ids.push(SPEC_ALIASES[pair]);
+  const tokens = norm.split("/").filter(Boolean);
+  if (tokens.length < 2)
+    return void 0;
+  const ids = [];
+  let i = 0;
+  while (i < tokens.length) {
+    if (i + 1 < tokens.length) {
+      const pair = `${tokens[i]}/${tokens[i + 1]}`;
+      if (Object.prototype.hasOwnProperty.call(SPEC_ALIASES, pair)) {
+        ids.push(SPEC_ALIASES[pair]);
+        i += 2;
+        continue;
+      }
     }
+    if (MIXED_SUBJECT_IDS.has(tokens[i])) {
+      ids.push(tokens[i]);
+      i += 1;
+      continue;
+    }
+    return void 0;
   }
-  ids = [...new Set(ids)];
-  return ids.length > 1 ? ids.map((id) => ({ ...BUILT_IN_PRONOUNS[id] })) : void 0;
+  const uniqueIds = [...new Set(ids)];
+  return uniqueIds.length > 1 ? uniqueIds.map((id) => ({ ...BUILT_IN_PRONOUNS[id] })) : void 0;
 }
 function looksLikePronouns(spec) {
   const norm = normalizeSpec(spec);
@@ -1338,21 +1643,66 @@ function getPronounSet(input) {
 }
 
 // src/person-parts.ts
-var PERSON_HONORIFIC_RE = /^(mr|mrs|ms|miss|mx|dr|prof|sir|dame|rev|fr|rabbi|imam|pastor|judge|justice|capt|maj|col|gen|adm|sgt|lt)(?:\.\s*|\s+|$)/i;
+var PERSON_HONORIFIC_RE = /^(mr|mrs|ms|miss|mx|dr|dra|prof|profa|sir|dame|rev|fr|rabbi|imam|pastor|judge|justice|capt|maj|col|gen|adm|sgt|lt|mme|mlle|sr|sra|srta)(?:\.\s*|\s+|$)/i;
+var ATTACHED_PERIOD_HONORIFIC_RE = /^(mr|mrs|ms|mx|dr|dra|prof|profa|rev|fr|capt|maj|col|gen|adm|sgt|lt|mme|mlle|sr|sra|srta)\./i;
+var FRENCH_ATTACHED_M_RE = /^m\./i;
+var INITIAL_TOKEN_RE = /^[\p{Lu}]\.?$/u;
+function looksLikeExpandedFullGiven(value, beforeText) {
+  const rawBefore = beforeText.trim().split(/\s+/).filter(Boolean);
+  if (rawBefore.length === 0)
+    return false;
+  const beforeTokens = extractPrefixes(rawBefore, {});
+  if (beforeTokens.length === 0)
+    return false;
+  const valueTokens = value.split(/\s+/).filter(Boolean);
+  if (valueTokens.length === 0)
+    return false;
+  const hasInitialBefore = beforeTokens.some((t) => INITIAL_TOKEN_RE.test(t));
+  if (hasInitialBefore && valueTokens.length === beforeTokens.length) {
+    const expandsAll = beforeTokens.every((bt, idx) => {
+      const vt = valueTokens[idx];
+      if (!vt)
+        return false;
+      if (INITIAL_TOKEN_RE.test(bt)) {
+        const initChar = bt.replace(/\./g, "").toLowerCase();
+        return vt.length > 1 && vt.toLowerCase().startsWith(initChar);
+      }
+      return bt.toLowerCase() === vt.toLowerCase();
+    });
+    if (expandsAll)
+      return true;
+  }
+  if (valueTokens.length >= 2) {
+    const firstVal = valueTokens[0].toLowerCase();
+    if (beforeTokens.some((t) => !INITIAL_TOKEN_RE.test(t) && t.toLowerCase() === firstVal)) {
+      return true;
+    }
+  }
+  return false;
+}
 function extractNickname(text, result) {
   let workingText = text;
   const quoted = extractQuotedNickname(workingText);
   result.nickname = quoted.nickname;
   workingText = quoted.main;
-  const noteWords = /^(billing|shipping|home|work|office|cabin|legal|maiden|former|deceased|retired|inactive|accounts|department|sales|support)$/i;
-  workingText = workingText.replace(/\(([^()]*)\)|\[([^\[\]]*)\]/g, (_, paren, bracket) => {
+  const noteWords = /^(billing|shipping|home|work|office|cabin|legal|maiden|former|deceased|retired|inactive|accounts|accounts payable|department|sales|support|hq|main branch|personal|mobile|cell|fax)$/i;
+  workingText = workingText.replace(/\(([^()]*)\)|\[([^\[\]]*)\]/g, (_match, paren, bracket, offset) => {
     const value = (paren ?? bracket).trim();
     if (!value)
       return " ";
     if (looksLikePronouns(value) && !result.pronouns) {
       result.pronouns = parsePronounSpec(value);
-    } else if (!result.fullGiven && !noteWords.test(value) && value.split(/\s+/).every((t) => isNameLikeToken(t) || isParticle(t))) {
-      result.fullGiven = value;
+    } else if (!noteWords.test(value) && value.split(/\s+/).every((t) => isNameLikeToken(t) || isParticle(t))) {
+      const beforeText = workingText.slice(0, offset);
+      if (looksLikeExpandedFullGiven(value, beforeText) && !result.fullGiven) {
+        result.fullGiven = value;
+      } else if (!result.nickname) {
+        result.nickname = value;
+      } else if (!result.fullGiven) {
+        result.fullGiven = value;
+      } else {
+        (result.annotations ?? (result.annotations = [])).push(value);
+      }
     } else {
       (result.annotations ?? (result.annotations = [])).push(value);
     }
@@ -1360,14 +1710,14 @@ function extractNickname(text, result) {
   }).replace(/\s+/g, " ").trim();
   return workingText;
 }
-function extractSuffixes(text, result) {
+function extractSuffixes(text, result, locale = "en") {
   let workingText = text;
   const suffixesFound = [];
   const parts = workingText.split(",");
   while (parts.length > 1) {
     const lastPart = parts[parts.length - 1].trim();
     const firstWordOfLast = lastPart.split(/\s+/)[0];
-    if (looksLikeKnownOrHeuristicSuffix(firstWordOfLast) || looksLikeKnownOrHeuristicSuffix(lastPart) || looksLikeUnknownPostNominalChunk(lastPart) || /\b(queen|king|consort)\b/i.test(lastPart)) {
+    if (looksLikeKnownOrHeuristicSuffix(firstWordOfLast, locale) || looksLikeKnownOrHeuristicSuffix(lastPart, locale) || looksLikeUnknownPostNominalChunk(lastPart) || /\b(queen|king|consort)\b/i.test(lastPart)) {
       suffixesFound.unshift(lastPart);
       parts.pop();
     } else {
@@ -1375,16 +1725,19 @@ function extractSuffixes(text, result) {
     }
   }
   workingText = parts.join(",").trim();
-  const spaceParts = workingText.split(/\s+/);
+  const spaceParts = workingText.split(/\s+/).filter(Boolean);
   const spaceSuffixes = [];
+  const allCapsInput = isAllCaps(workingText);
   while (spaceParts.length > 1) {
     const lastWord = spaceParts[spaceParts.length - 1];
     const cleanWord = lastWord.replace(/[,]$/, "");
-    const affix = buildAffixTokens(cleanWord, "suffix")?.[0];
+    const affix = buildAffixTokens(cleanWord, "suffix", locale)?.[0];
     const identity = affix?.type === "generational" || affix?.type === "dynasticNumber";
-    const abbreviation = /[.]/.test(cleanWord) || /[A-Z].*[A-Z]/.test(cleanWord) || cleanWord === affix?.canonicalShort?.replace(/\./g, "");
+    const hasDot = /[.]/.test(cleanWord);
+    const lettersLen = cleanWord.replace(/[^\p{L}]/gu, "").length;
+    const abbreviation = allCapsInput ? hasDot || (lettersLen >= 3 || spaceParts.length >= 3) && affix?.type !== "other" : hasDot || /[A-Z].*[A-Z]/.test(cleanWord) || cleanWord === affix?.canonicalShort?.replace(/\./g, "");
     const contextualSuffix = affix?.type !== "style" && (identity || abbreviation || spaceParts.length > 2 && cleanWord === cleanWord.toLowerCase());
-    if (looksLikeKnownOrHeuristicSuffix(cleanWord) && contextualSuffix) {
+    if (looksLikeKnownOrHeuristicSuffix(cleanWord, locale) && contextualSuffix) {
       spaceSuffixes.unshift(lastWord);
       spaceParts.pop();
     } else {
@@ -1398,21 +1751,38 @@ function extractSuffixes(text, result) {
   }
   return workingText;
 }
-function extractPrefixes(parts, result) {
+function extractPrefixes(parts, result, locale = "en") {
+  const lang = normalizeLocale(locale);
   const prefixesFound = [];
-  const attachedPrefix = parts[0]?.match(PERSON_HONORIFIC_RE);
-  if (attachedPrefix && attachedPrefix[0].length < parts[0].length) {
-    parts = [attachedPrefix[0].trim(), parts[0].slice(attachedPrefix[0].length), ...parts.slice(1)];
+  if (parts.length > 0) {
+    const attached = parts[0].match(ATTACHED_PERIOD_HONORIFIC_RE) || (lang === "fr" ? parts[0].match(FRENCH_ATTACHED_M_RE) : null);
+    if (attached && attached[0].length < parts[0].length) {
+      parts = [attached[0].trim(), parts[0].slice(attached[0].length), ...parts.slice(1)];
+    } else {
+      parts = [...parts];
+    }
   }
-  const looksLikePrefix = (value) => {
-    const tokens = buildAffixTokens(value, "prefix");
-    return !!tokens && tokens.length > 0 && tokens.every((t) => t.type !== "other");
+  const looksLikePrefix = (value, remainingAfter) => {
+    const tokens = buildAffixTokens(value, "prefix", lang);
+    if (!tokens || tokens.length === 0 || !tokens.every((t) => t.type !== "other")) {
+      return false;
+    }
+    if (!value.includes(" ") && !value.includes(".")) {
+      const entry = lookupPrefixEntry(value, lang);
+      const isAmbiguous = Boolean(
+        entry?.ambiguousGiven || entry?.ambiguousVariants?.includes(value.toLowerCase())
+      );
+      if (isAmbiguous && remainingAfter < 2) {
+        return false;
+      }
+    }
+    return true;
   };
   while (parts.length > 1) {
     let matchFound = false;
     for (let len = Math.min(parts.length - 1, 5); len >= 1; len--) {
       const candidate = parts.slice(0, len).join(" ");
-      if (looksLikePrefix(candidate)) {
+      if (looksLikePrefix(candidate, parts.length - len)) {
         prefixesFound.push(candidate);
         parts.splice(0, len);
         matchFound = true;
@@ -1428,9 +1798,9 @@ function extractPrefixes(parts, result) {
   }
   return parts;
 }
-function looksLikeKnownOrHeuristicSuffix(value) {
-  const tokens = buildAffixTokens(value, "suffix");
-  return !!tokens && tokens.length > 0 && tokens.some((t) => t.type !== "other");
+function looksLikeKnownOrHeuristicSuffix(value, locale = "en") {
+  const tokens = buildAffixTokens(value, "suffix", locale);
+  return !!tokens && tokens.length > 0 && tokens.every((t) => t.type !== "other");
 }
 function looksLikeUnknownPostNominalChunk(value) {
   const v = value.trim().replace(/^[,;:\s]+/, "").replace(/[,;:\s]+$/, "");
@@ -1440,9 +1810,15 @@ function looksLikeUnknownPostNominalChunk(value) {
     return false;
   if (/\d/.test(v))
     return false;
+  if (PERSON_HONORIFIC_RE.test(v))
+    return false;
   if (/[^\p{L}.\-\s]/u.test(v))
     return false;
   if (!/[.]/.test(v) && !/[A-Z]/.test(v))
+    return false;
+  if (/^[A-Za-z]{2,}\s+[A-Z]\.$/.test(v))
+    return false;
+  if (/\s/.test(v) && v.split(/\s+/).some((w) => !w.includes(".") && /^[A-Z][a-z]{2,}$/.test(w)))
     return false;
   const lettersOnly = v.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[.\-\s]/g, "");
   if (!/^[A-Za-z]+$/.test(lettersOnly))
@@ -1464,20 +1840,30 @@ var LEGAL_FORM_ENTRIES = [
   { id: "LLP", patterns: ["LLP", "L L P", "L.L.P."], strong: true },
   { id: "LP", patterns: ["LP", "L P", "L.P."], strong: true },
   // UK/Commonwealth forms (strong)
-  { id: "Ltd", patterns: ["LTD", "LIMITED"], strong: true },
+  { id: "Ltd", patterns: ["LTD", "LIMITED", "CO, LTD", "CO LTD"], strong: true },
+  { id: "PtyLtd", patterns: ["PTY LTD", "PTY. LTD."], strong: true },
   { id: "PLC", patterns: ["PLC", "P L C", "P.L.C."], strong: true },
-  // European forms (strong)
-  { id: "GmbH", patterns: ["GMBH", "G M B H"], strong: true },
+  // European & LATAM forms (strong)
+  { id: "GmbH", patterns: ["GMBH", "G M B H", "GMBH & CO KG"], strong: true },
   { id: "AG", patterns: ["AG", "A G"], strong: true },
-  { id: "SA", patterns: ["SA", "S A", "S.A."], strong: true },
-  { id: "SAS", patterns: ["SAS", "S A S"], strong: true },
+  { id: "SA", patterns: ["SA", "S A", "S.A.", "SA DE CV", "S.A. DE C.V."], strong: true },
+  { id: "SAS", patterns: ["SAS", "S A S", "S.A.S."], strong: true },
+  { id: "SASU", patterns: ["SASU", "S.A.S.U."], strong: true },
+  { id: "SARL", patterns: ["SARL", "S.A.R.L."], strong: true },
+  { id: "EURL", patterns: ["EURL", "E.U.R.L."], strong: true },
+  { id: "SNC", patterns: ["SNC", "S.N.C."], strong: true },
+  { id: "SL", patterns: ["SL", "S.L.", "SLU", "S.L.U."], strong: true },
+  { id: "SAPI", patterns: ["SAPI", "S.A.P.I.", "SAPI DE CV", "S.A.P.I. DE C.V."], strong: true },
+  { id: "SC", patterns: ["S.C."], strong: true },
   { id: "BV", patterns: ["BV", "B V", "B.V."], strong: true },
+  { id: "NV", patterns: ["NV", "N V", "N.V."], strong: true },
   { id: "Oy", patterns: ["OY"], strong: true },
-  { id: "SRL", patterns: ["SRL", "S R L"], strong: true },
-  { id: "SpA", patterns: ["SPA", "S P A"], strong: true },
+  { id: "AB", patterns: ["AB"], strong: true },
+  { id: "SRL", patterns: ["SRL", "S R L", "S.R.L.", "S DE RL", "S. DE R.L."], strong: true },
+  { id: "SpA", patterns: ["SPA", "S P A", "S.P.A."], strong: true },
   // Institutional forms (strong)
   { id: "Trust", patterns: ["TRUST"], strong: true },
-  { id: "Foundation", patterns: ["FOUNDATION"], strong: true },
+  { id: "Foundation", patterns: ["FOUNDATION", "FONDATION", "FUNDACI\xD3N", "FUNDACION"], strong: true },
   // Weaker signals (need context)
   { id: "Company", patterns: ["COMPANY"], strong: false },
   { id: "Co", patterns: ["CO"], strong: false }
@@ -1502,17 +1888,43 @@ function matchLegalForm(token) {
   const normalized = normalizeForMatch(token);
   return LEGAL_FORM_INDEX.get(normalized);
 }
+var LEGAL_SUFFIX_CORE = "gmbh\\s*&\\s*co\\.?\\s*kg|s\\.?a\\.?p\\.?i\\.?\\s+de\\s+c\\.?v\\.?|s\\.?a\\.?\\s+de\\s+c\\.?v\\.?|s\\.?\\s+de\\s+r\\.?l\\.?|pty\\.?\\s+ltd\\.?|co\\.?,\\s*ltd\\.?|inc\\.?|incorporated|corp\\.?|corporation|l\\.?l\\.?c\\.?|l\\.?l\\.?p\\.?|l\\.?p\\.?|ltd\\.?|limited|p\\.?l\\.?c\\.?|gmbh|s\\.?a\\.?r\\.?l\\.?|e\\.?u\\.?r\\.?l\\.?|s\\.?a\\.?s\\.?u\\.?|s\\.?a\\.?s\\.?|s\\.?n\\.?c\\.?|s\\.?r\\.?l\\.?|s\\.?p\\.?a\\.?|s\\.?l\\.?u\\.?|s\\.?l\\.?|s\\.?a\\.?|s\\.c\\.|b\\.?v\\.?|n\\.?v\\.?|ag|oy|ab|trust|foundation|fondation|fundaci[o\xF3]n";
 var LEGAL_SUFFIX_END_RE = new RegExp(
-  "(?:^|[\\s,])(inc\\.?|incorporated|corp\\.?|corporation|llc|l\\.l\\.c\\.|llp|l\\.l\\.p\\.|lp|l\\.p\\.|ltd\\.?|limited|plc|p\\.l\\.c\\.|gmbh|ag|s\\.?a\\.?|sas|bv|b\\.v\\.|oy|srl|spa|trust|foundation)\\.?$",
+  `(?:,\\s*|\\s+)(${LEGAL_SUFFIX_CORE})\\.?$`,
   "i"
 );
-var COMMA_LEGAL_RE = /,\s*(inc\.?|llc|l\.l\.c\.|corp\.?|ltd\.?|plc|gmbh|s\.a\.)\.?$/i;
+var COMMA_LEGAL_CORE = "gmbh\\s*&\\s*co\\.?\\s*kg|s\\.?a\\.?p\\.?i\\.?\\s+de\\s+c\\.?v\\.?|s\\.?a\\.?\\s+de\\s+c\\.?v\\.?|s\\.?\\s+de\\s+r\\.?l\\.?|pty\\.?\\s+ltd\\.?|co\\.?,\\s*ltd\\.?|inc\\.?|incorporated|corp\\.?|corporation|l\\.?l\\.?c\\.?|l\\.?l\\.?p\\.?|ltd\\.?|limited|p\\.?l\\.?c\\.?|gmbh|s\\.?a\\.?r\\.?l\\.?|e\\.?u\\.?r\\.?l\\.?|s\\.?a\\.?s\\.?u\\.?|s\\.?a\\.?s\\.?|s\\.?r\\.?l\\.?|s\\.?p\\.?a\\.?|s\\.?a\\.|trust|foundation|fondation|fundaci[o\xF3]n";
+var COMMA_LEGAL_RE = new RegExp(
+  `,\\s*(${COMMA_LEGAL_CORE})\\.?$`,
+  "i"
+);
+var AMBIGUOUS_SHORT_LEGAL = /* @__PURE__ */ new Set(["SA", "SL", "AG", "BV", "NV", "AB", "LP", "SC"]);
+function isPlausibleLegalSuffix(rawSuffix, hadComma, baseName) {
+  const norm = normalizeForMatch(rawSuffix);
+  if (hadComma && AMBIGUOUS_SHORT_LEGAL.has(norm)) {
+    if (norm === "SA" && /s\.a\./i.test(rawSuffix))
+      return true;
+    if (baseName.split(/\s+/).filter(Boolean).length < 3) {
+      return false;
+    }
+  }
+  if (!AMBIGUOUS_SHORT_LEGAL.has(norm))
+    return true;
+  if (/[.]/.test(rawSuffix))
+    return true;
+  const letters = rawSuffix.replace(/[^\p{L}]/gu, "");
+  return letters.length > 0 && letters === letters.toUpperCase();
+}
 function extractLegalSuffix(text) {
   const commaMatch = text.match(COMMA_LEGAL_RE);
   if (commaMatch) {
-    const suffix = commaMatch[1];
-    const baseName = text.slice(0, commaMatch.index).trim();
-    const entry = matchLegalForm(suffix);
+    const rawSuffix = commaMatch[1];
+    const baseName = text.slice(0, commaMatch.index).replace(/[,\s]+$/, "").trim();
+    if (!baseName)
+      return null;
+    if (!isPlausibleLegalSuffix(rawSuffix, true, baseName))
+      return null;
+    const entry = matchLegalForm(rawSuffix);
     return {
       baseName,
       suffix: commaMatch[0].trim(),
@@ -1521,13 +1933,17 @@ function extractLegalSuffix(text) {
   }
   const endMatch = text.match(LEGAL_SUFFIX_END_RE);
   if (endMatch) {
-    const suffix = endMatch[1];
-    const fullMatch = endMatch[0];
-    const baseName = text.slice(0, text.length - fullMatch.length).trim();
-    const entry = matchLegalForm(suffix);
+    const rawSuffix = endMatch[1];
+    const hadComma = endMatch[0].trimStart().startsWith(",");
+    const baseName = text.slice(0, endMatch.index).replace(/[,\s]+$/, "").trim();
+    if (!baseName)
+      return null;
+    if (!isPlausibleLegalSuffix(rawSuffix, hadComma, baseName))
+      return null;
+    const entry = matchLegalForm(rawSuffix);
     return {
-      baseName: baseName || text.replace(new RegExp(suffix + "\\.?$", "i"), "").trim(),
-      suffix,
+      baseName,
+      suffix: rawSuffix,
       legalForm: entry?.id ?? "UnknownLegalForm"
     };
   }
@@ -1538,6 +1954,8 @@ function extractLegalSuffix(text) {
 var INSTITUTION_PHRASES = [
   // Banking/Financial (strong)
   { pattern: /\bbank\s+of\b/i, legalForm: "Bank", strong: true },
+  { pattern: /\bbanque\s+(?:de|du|des|d')\b/i, legalForm: "Bank", strong: true },
+  { pattern: /\bbanco\s+(?:de|del)\b/i, legalForm: "Bank", strong: true },
   { pattern: /\bfirst\s+national\s+bank\b/i, legalForm: "Bank", strong: true },
   { pattern: /\btrust\s+company\b/i, legalForm: "TrustCompany", strong: true },
   { pattern: /\bcredit\s+union\b/i, legalForm: "CreditUnion", strong: true },
@@ -1545,29 +1963,42 @@ var INSTITUTION_PHRASES = [
   { pattern: /\b(?:national|federal)\s+bank\b/i, legalForm: "Bank", strong: true },
   // Educational (strong)
   { pattern: /\buniversity\s+of\b/i, legalForm: "University", strong: true },
-  { pattern: /\buniversity$/i, legalForm: "University", strong: true },
+  { pattern: /\S+\s+university$/i, legalForm: "University", strong: true },
+  { pattern: /\buniversit[eé]\s+(?:de|du|des|d')\b/i, legalForm: "University", strong: true },
+  { pattern: /\buniversidad\s+(?:de|del)\b/i, legalForm: "University", strong: true },
   { pattern: /\bcollege\s+of\b/i, legalForm: "University", strong: true },
   { pattern: /\binstitute\s+of\b/i, legalForm: "University", strong: true },
+  { pattern: /\binstitut\s+(?:de|du|des|d')\b/i, legalForm: "University", strong: true },
+  { pattern: /\binstituto\s+(?:de|del)\b/i, legalForm: "University", strong: true },
   // Healthcare (strong)
-  { pattern: /\bhospital\b/i, legalForm: "Hospital", strong: true },
+  { pattern: /\S+\s+hospital\b|\bhospital\s+(?:of|de|del)\b/i, legalForm: "Hospital", strong: true },
+  { pattern: /\bh[oô]pital\b/i, legalForm: "Hospital", strong: true },
   { pattern: /\bmedical\s+center\b/i, legalForm: "Hospital", strong: true },
-  { pattern: /\bclinic\b/i, legalForm: "Hospital", strong: false },
+  { pattern: /\S+\s+clinic\b/i, legalForm: "Hospital", strong: false },
   // Religious (strong)
   { pattern: /\bchurch\s+of\b/i, legalForm: "Church", strong: true },
-  { pattern: /\bchurch$/i, legalForm: "Church", strong: true },
-  { pattern: /\bministry\b/i, legalForm: "Church", strong: true },
-  { pattern: /\bsynagogue\b/i, legalForm: "Church", strong: true },
-  { pattern: /\bmosque\b/i, legalForm: "Church", strong: true },
-  { pattern: /\btemple\b/i, legalForm: "Church", strong: false },
+  { pattern: /\S+\s+church$/i, legalForm: "Church", strong: true },
+  { pattern: /\S+\s+ministry\b|\bministry\s+of\b/i, legalForm: "Church", strong: true },
+  { pattern: /\S+\s+synagogue\b/i, legalForm: "Church", strong: true },
+  { pattern: /\S+\s+mosque\b/i, legalForm: "Church", strong: true },
+  { pattern: /\S+\s+temple\b/i, legalForm: "Church", strong: false },
+  // Nonprofit / Foundations (French & Spanish leading phrases)
+  { pattern: /\bfondation\s+\S+/i, legalForm: "Foundation", strong: true },
+  { pattern: /\bfundaci[oó]n\s+\S+/i, legalForm: "Foundation", strong: true },
+  { pattern: /\bassociation\s+(?:de|des|du|d'|pour)\b/i, legalForm: "Nonprofit", strong: true },
+  { pattern: /\basociaci[oó]n\s+(?:de|del|para)\b/i, legalForm: "Nonprofit", strong: true },
+  { pattern: /\bsoci[eé]t[eé]\s+(?:de|des|du|d'|g[eé]n[eé]rale)\b/i, legalForm: "Company", strong: true },
+  { pattern: /\bcompa[nñ][ií]a\s+(?:de|del)\b/i, legalForm: "Company", strong: true },
   // Government (strong)
   { pattern: /\bcity\s+of\b/i, legalForm: "Government", strong: true },
   { pattern: /\bcounty\s+of\b/i, legalForm: "Government", strong: true },
   { pattern: /\bstate\s+of\b/i, legalForm: "Government", strong: true },
   { pattern: /\bdepartment\s+of\b/i, legalForm: "Government", strong: true },
   { pattern: /\bgovernment\s+of\b/i, legalForm: "Government", strong: true },
-  { pattern: /\boffice\s+of\b/i, legalForm: "Government", strong: false }
+  { pattern: /\boffice\s+of\b/i, legalForm: "Government", strong: false },
+  { pattern: /\bminist[eè]re\s+(?:de|du|des|d')\b/i, legalForm: "Government", strong: true },
+  { pattern: /\bministerio\s+(?:de|del)\b/i, legalForm: "Government", strong: true }
 ];
-var ORG_WEAK_KEYWORDS_RE = /\b(bank|trust|holdings|partners|group|company|co\.|associates|enterprises|services|solutions|consulting)\b/i;
 var TERMINAL_ORGANIZATION_NOUNS = [
   "Company",
   "Co.",
@@ -1595,13 +2026,32 @@ var TERMINAL_ORGANIZATION_NOUNS = [
   "Railway",
   "Press",
   "Studio",
-  "Gallery"
+  "Gallery",
+  // French / Spanish terminal organization nouns
+  "Compagnie",
+  "Soci\xE9t\xE9",
+  "Fondation",
+  "Universit\xE9",
+  "H\xF4pital",
+  "Banque",
+  "Minist\xE8re",
+  "Institut",
+  "Compa\xF1\xEDa",
+  "Sociedad",
+  "Fundaci\xF3n",
+  "Universidad",
+  "Instituto",
+  "Banco",
+  "Ministerio",
+  "Asociaci\xF3n"
 ];
 var TERMINAL_ORG_NOUN_RE = new RegExp(
-  `\\b(${TERMINAL_ORGANIZATION_NOUNS.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\.?$`,
-  "i"
+  `\\S+\\s+(${TERMINAL_ORGANIZATION_NOUNS.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\.?$`,
+  "iu"
 );
-var DBA_RE = /\b(d\/b\/a|doing\s+business\s+as|dba|aka|a\/k\/a)\b/i;
+var TERMINAL_UNPUNCTUATED_CO_RE = /^(.+?)\s+(co)$/i;
+var ORG_CUE_BEFORE_CO_RE = /(?:&|\b(?:motor|motors|electric|oil|steel|railroad|railway|gas|power|water|telephone|telegraph|manufacturing|trading|supply|supplies|publishing|printing|brewing|baking|mining|lumber|paper|chemical|tobacco|insurance|investment|finance|mortgage|title|trust|freight|shipping|express|holding|holdings|equipment|tool|machine|watch|shoe|clothing|food|foods|coffee|tea|dairy|farm|farms|fruit|candy|paint|glass|iron|coal|hardware|furniture|music|record|film|book|media|news|tech|software|systems|products|industries|services|enterprises|group|brothers|bros|sons)\b)/i;
+var DBA_RE = /\b(d\/b\/a|doing\s+business\s+as|dba)\b/i;
 var CARE_OF_RE = /\b(c\/o|care\s+of|attn:?|attention:?)\b/i;
 function matchInstitutionPhrase(text) {
   for (const phrase of INSTITUTION_PHRASES) {
@@ -1611,16 +2061,19 @@ function matchInstitutionPhrase(text) {
   }
   return null;
 }
-function hasWeakOrgKeyword(text) {
-  return ORG_WEAK_KEYWORDS_RE.test(text);
-}
 function matchTerminalOrganizationNoun(text) {
-  const match = text.trim().match(TERMINAL_ORG_NOUN_RE);
-  if (!match)
-    return null;
-  const raw = match[0].trim();
-  const kind = raw.toLowerCase().replace(/\.$/, "");
-  return { raw, kind };
+  const trimmed = text.trim();
+  const match = trimmed.match(TERMINAL_ORG_NOUN_RE);
+  if (match) {
+    const raw = match[1].trim();
+    const kind = raw.toLowerCase().replace(/\.$/, "");
+    return { raw, kind };
+  }
+  const coMatch = trimmed.match(TERMINAL_UNPUNCTUATED_CO_RE);
+  if (coMatch && ORG_CUE_BEFORE_CO_RE.test(coMatch[1])) {
+    return { raw: coMatch[2], kind: "co" };
+  }
+  return null;
 }
 function hasDbaPattern(text) {
   return DBA_RE.test(text);
@@ -1629,12 +2082,19 @@ function hasCareOfPattern(text) {
   return CARE_OF_RE.test(text);
 }
 function extractDba(text) {
+  const parenMatch = text.match(/^(.*?)\s*\(\s*(?:d\/b\/a|doing\s+business\s+as|dba)\s+([^)]+)\)\s*$/i);
+  if (parenMatch) {
+    const primary2 = parenMatch[1].trim();
+    const aka2 = parenMatch[2].trim();
+    if (primary2 && aka2)
+      return { primary: primary2, aka: aka2 };
+  }
   const match = text.match(DBA_RE);
   if (!match)
     return null;
   const idx = match.index;
-  const primary = text.slice(0, idx).trim();
-  const aka = text.slice(idx + match[0].length).trim();
+  const primary = text.slice(0, idx).replace(/[\s(]+$/, "").trim();
+  const aka = text.slice(idx + match[0].length).replace(/[\s)]+$/, "").trim();
   if (primary && aka) {
     return { primary, aka };
   }
@@ -1642,39 +2102,49 @@ function extractDba(text) {
 }
 
 // src/detectors/organization.ts
-function detectOrganization(normalized, raw) {
+function detectOrganization(normalized, locale = "en") {
   const reasons = [];
   let confidence = 0.5;
-  let baseName = normalized;
   let legalSuffixRaw;
   let legalForm;
   let organizationTermRaw;
   let organizationTermKind;
   let aka;
-  const legalSuffixResult = extractLegalSuffix(normalized);
+  const hadDba = hasDbaPattern(normalized);
+  const hadCareOf = hasCareOfPattern(normalized);
+  const careOfStripped = stripCareOfClause(normalized).main;
+  const cleanForMatching = hadDba ? careOfStripped : stripAnnotationsForClassification(careOfStripped);
+  let baseName = cleanForMatching || normalized;
+  if (hadDba) {
+    reasons.push("ORG_DBA");
+    confidence = Math.max(confidence, 0.75);
+    const dbaResult = extractDba(careOfStripped);
+    if (dbaResult) {
+      baseName = dbaResult.primary;
+      aka = [dbaResult.aka];
+    }
+  }
+  const legalTarget = hadDba ? baseName : cleanForMatching;
+  const legalSuffixResult = extractLegalSuffix(legalTarget);
   if (legalSuffixResult) {
     reasons.push("ORG_LEGAL_SUFFIX");
     confidence = 1;
     baseName = legalSuffixResult.baseName;
     legalSuffixRaw = legalSuffixResult.suffix;
     legalForm = legalSuffixResult.legalForm;
-    if (COMMA_LEGAL_RE.test(normalized)) {
+    if (COMMA_LEGAL_RE.test(legalTarget)) {
       reasons.push("ORG_COMMA_LEGAL");
     }
   }
-  const institutionMatch = matchInstitutionPhrase(normalized);
+  const institutionMatch = matchInstitutionPhrase(cleanForMatching);
   if (institutionMatch) {
     reasons.push("ORG_INSTITUTION_PHRASE");
-    if (institutionMatch.strong) {
-      confidence = Math.max(confidence, 0.75);
-    } else {
-      confidence = Math.max(confidence, 0.5);
-    }
+    confidence = Math.max(confidence, institutionMatch.strong ? 0.75 : 0.5);
     if (!legalForm) {
       legalForm = institutionMatch.legalForm;
     }
   }
-  const terminalNounMatch = matchTerminalOrganizationNoun(normalized);
+  const terminalNounMatch = matchTerminalOrganizationNoun(cleanForMatching);
   if (terminalNounMatch) {
     reasons.push("ORG_TERMINAL_NOUN");
     confidence = Math.max(confidence, 0.75);
@@ -1682,28 +2152,12 @@ function detectOrganization(normalized, raw) {
     organizationTermKind = terminalNounMatch.kind;
   }
   const personParts = {};
-  const nameTokens = extractPrefixes(tokenize(normalized), personParts);
-  if (!legalSuffixResult && personParts.prefix && nameTokens.length >= 2 && nameTokens.length <= 3 && nameTokens.every(isNameLikeToken) && /^(church|temple)$/i.test(nameTokens[nameTokens.length - 1]) && !/\b(bank|university|college|hospital|clinic|ministry|department)\b/i.test(normalized)) {
+  const nameTokens = extractPrefixes(tokenize(cleanForMatching), personParts, locale);
+  if (!legalSuffixResult && personParts.prefix && nameTokens.length >= 2 && nameTokens.length <= 3 && nameTokens.every(isNameLikeToken) && /^(church|temple)$/i.test(nameTokens[nameTokens.length - 1]) && !/\b(bank|university|college|hospital|clinic|ministry|department)\b/i.test(cleanForMatching)) {
     return { isOrg: false, confidence: 0, reasons: [] };
   }
-  if (hasDbaPattern(normalized)) {
-    reasons.push("ORG_DBA");
-    confidence = Math.max(confidence, 0.75);
-    const dbaResult = extractDba(normalized);
-    if (dbaResult) {
-      baseName = dbaResult.primary;
-      aka = [dbaResult.aka];
-    }
-  }
-  if (hasCareOfPattern(normalized)) {
+  if (hadCareOf && reasons.length > 0) {
     reasons.push("ORG_CARE_OF");
-    if (reasons.length > 1) {
-      confidence = Math.max(confidence, 0.5);
-    }
-  }
-  if (reasons.length === 0 && hasWeakOrgKeyword(normalized)) {
-    reasons.push("ORG_WEAK_KEYWORD");
-    confidence = 0.5;
   }
   const isOrg = reasons.some(
     (r) => r === "ORG_LEGAL_SUFFIX" || r === "ORG_INSTITUTION_PHRASE" || r === "ORG_TERMINAL_NOUN" || r === "ORG_DBA"
@@ -1717,7 +2171,7 @@ function detectOrganization(normalized, raw) {
     reasons,
     entity: {
       kind: "organization",
-      baseName: baseName || normalized,
+      baseName: baseName || cleanForMatching || normalized,
       legalForm,
       legalSuffixRaw,
       organizationTermRaw,
@@ -1726,12 +2180,13 @@ function detectOrganization(normalized, raw) {
     }
   };
 }
-function buildOrganizationEntity(result, raw, normalized, locale = "en") {
+function buildOrganizationEntity(result, raw, normalized, locale = "en", extraReasons = []) {
+  const reasons = Array.from(/* @__PURE__ */ new Set([...result.reasons, ...extraReasons]));
   const meta = {
     raw,
     normalized,
     confidence: result.confidence,
-    reasons: result.reasons,
+    reasons,
     locale
   };
   return {
@@ -1747,18 +2202,44 @@ function buildOrganizationEntity(result, raw, normalized, locale = "en") {
 }
 
 // src/detectors/person.ts
-function looksLikeSuffixChunk(value) {
+var APOSTROPHE_PARTICLE_SURNAME_RE = /^(?:d|l|de|o)'[\p{Lu}\p{Lt}][\p{L}\p{M}-]*$/iu;
+var PLAIN_NAME_WORD_RE = /^[\p{L}\p{M}]+(?:['-][\p{L}\p{M}]+)*$/u;
+function isReversedFamilyToken(t) {
+  return isNameLikeToken(t) || isParticle(t) || APOSTROPHE_PARTICLE_SURNAME_RE.test(t);
+}
+function looksLikeSuffixChunk(value, locale = "en") {
   if (PERSON_HONORIFIC_RE.test(value.trim()))
     return false;
   const firstWord = value.trim().split(/\s+/)[0];
-  return looksLikeKnownOrHeuristicSuffix(firstWord) || looksLikeUnknownPostNominalChunk(value);
+  return looksLikeKnownOrHeuristicSuffix(firstWord, locale) || looksLikeUnknownPostNominalChunk(value);
 }
-function looksLikeForwardNameWithCommaSuffix(parts) {
-  if (parts.length < 2 || !parts.slice(1).every(looksLikeSuffixChunk)) {
+function looksLikeForwardNameWithCommaSuffix(parts, locale = "en") {
+  if (parts.length < 2)
+    return false;
+  const leftTokens = tokenize(parts[0]);
+  if (leftTokens.length === 0 || !leftTokens.every((t) => isReversedFamilyToken(t))) {
     return false;
   }
-  const leftTokens = tokenize(parts[0]);
-  return leftTokens.length >= 2 && leftTokens.every((t) => isNameLikeToken(t) || isParticle(t));
+  if (leftTokens.length === 1) {
+    return parts.slice(1).every((p) => {
+      const trimmed = p.trim();
+      if (PERSON_HONORIFIC_RE.test(trimmed))
+        return false;
+      const tokens = buildAffixTokens(trimmed, "suffix", locale);
+      if (!tokens || tokens.length === 0 || !tokens.every((t) => t.type !== "other")) {
+        return false;
+      }
+      return tokens.every((tok) => {
+        if (tok.type === "generational" || tok.type === "dynasticNumber")
+          return true;
+        if (tok.normalized === "ESQ")
+          return true;
+        const val = tok.value;
+        return /[.]/.test(val) || /[A-Z].*[A-Z]/.test(val);
+      });
+    });
+  }
+  return parts.slice(1).every((p) => looksLikeSuffixChunk(p, locale));
 }
 function makeWarning(code, message, token, index) {
   return { code, message, token, index };
@@ -1802,13 +2283,15 @@ function buildPersonTokens(parts) {
     }
   }
   if (parts.family) {
-    const particleSet = new Set((parts.particles ?? []).map((p) => p.toLowerCase()));
-    for (const value of parts.family.split(/\s+/).filter(Boolean)) {
+    const particleWordCount = (parts.particles ?? []).flatMap((p) => p.split(/\s+/).filter(Boolean)).length;
+    const familyWords = parts.family.split(/\s+/).filter(Boolean);
+    familyWords.forEach((value, idx) => {
+      const isLeadingParticle = idx < particleWordCount && isParticle(value);
       tokens.push({
-        type: particleSet.has(value.toLowerCase()) ? "particle" : "family",
+        type: isLeadingParticle ? "particle" : "family",
         value
       });
-    }
+    });
   }
   if (parts.suffix)
     tokens.push({ type: "suffix", value: parts.suffix });
@@ -1820,62 +2303,178 @@ function familyPartsFrom(family) {
   const parts = family?.split(/\s+/).filter(Boolean);
   return parts && parts.length > 0 ? parts : void 0;
 }
-function findParticleSurnameStart(tokens) {
-  let start = null;
-  for (let i = tokens.length - 2; i >= 1; i--) {
-    if (isParticle(tokens[i])) {
-      start = i;
-      continue;
+function extractParticles(familyTokens) {
+  const particles = [];
+  if (familyTokens.length < 2)
+    return particles;
+  const multiWord = isMultiWordParticle(familyTokens);
+  if (multiWord) {
+    const wordCount = multiWord.split(" ").length;
+    if (wordCount < familyTokens.length) {
+      particles.push(multiWord);
+      return particles;
     }
-    if (start !== null) {
+  }
+  for (let i = 0; i < familyTokens.length - 1; i++) {
+    if (isParticle(familyTokens[i])) {
+      particles.push(familyTokens[i]);
+    } else {
       break;
+    }
+  }
+  return particles;
+}
+function findParticleSurnameStart(tokens) {
+  if (tokens.length < 2)
+    return null;
+  const penultIdx = tokens.length - 2;
+  const penult = tokens[penultIdx];
+  if (tokens.length >= 3 && /^[yei]$/.test(penult) && penultIdx - 1 >= 1) {
+    let start2 = penultIdx - 1;
+    for (let i = start2 - 1; i >= 1; i--) {
+      const adjacent = isParticle(tokens[i + 1]) || i > 0 && isParticle(tokens[i - 1]);
+      if (isSurnameBoundaryParticle(tokens[i], adjacent)) {
+        start2 = i;
+      } else {
+        break;
+      }
+    }
+    return start2;
+  }
+  let start = null;
+  for (let i = tokens.length - 2; i >= 0; i--) {
+    const prevIsParticle = i > 0 && isParticle(tokens[i - 1]);
+    const nextIsParticle = i + 1 < tokens.length - 1 && isParticle(tokens[i + 1]);
+    if (i === 0) {
+      const lowerAtZero = tokens[0] === tokens[0].toLowerCase();
+      const multiAtZero = isMultiWordParticle(tokens) !== null;
+      if ((lowerAtZero || multiAtZero) && isSurnameBoundaryParticle(tokens[0], nextIsParticle)) {
+        start = 0;
+      }
+      break;
+    }
+    if (isSurnameBoundaryParticle(tokens[i], prevIsParticle || nextIsParticle)) {
+      start = i;
+    } else {
+      break;
+    }
+  }
+  if (start !== null && start >= 3) {
+    const candidateParticleIdx = start - 2;
+    const prevAdj = candidateParticleIdx > 0 && isParticle(tokens[candidateParticleIdx - 1]);
+    if (isSurnameBoundaryParticle(tokens[candidateParticleIdx], prevAdj)) {
+      start = candidateParticleIdx;
+      for (let i = start - 1; i >= 1; i--) {
+        const adj = isParticle(tokens[i + 1]) || i > 0 && isParticle(tokens[i - 1]);
+        if (isSurnameBoundaryParticle(tokens[i], adj)) {
+          start = i;
+        } else {
+          break;
+        }
+      }
     }
   }
   return start;
 }
+function detectUppercaseSurname(tokens, locale) {
+  if (tokens.length < 2)
+    return null;
+  const profile = getLocaleProfile(locale);
+  const isUpperSurnameToken = (t) => !t.includes(".") && isAllCapsWord(t);
+  const isUpperOrParticle = (t) => isUpperSurnameToken(t) || isParticle(t);
+  const isLowerMixedOrInitial = (t) => isMixedCaseWord(t) || /^[\p{Lu}]\.?$/u.test(t);
+  let trailStart = tokens.length;
+  while (trailStart > 1 && isUpperOrParticle(tokens[trailStart - 1])) {
+    trailStart--;
+  }
+  const trailing = tokens.slice(trailStart);
+  const leading = tokens.slice(0, trailStart);
+  if (leading.length >= 1 && trailing.length >= 1 && trailing.some(isUpperSurnameToken) && leading.every(isLowerMixedOrInitial) && leading.some(isMixedCaseWord)) {
+    if (profile.preferUppercaseSurname || trailing.every(isUpperSurnameToken)) {
+      return {
+        given: leading[0],
+        additionalGiven: leading.length > 1 ? leading.slice(1).join(" ") : void 0,
+        family: trailing.join(" "),
+        familyFirst: false
+      };
+    }
+  }
+  if (profile.preferUppercaseSurname) {
+    let leadEnd = 0;
+    while (leadEnd < tokens.length - 1 && isUpperOrParticle(tokens[leadEnd])) {
+      leadEnd++;
+    }
+    const leadUpper = tokens.slice(0, leadEnd);
+    const restMixed = tokens.slice(leadEnd);
+    const leadLetters = leadUpper.join("").replace(/[^\p{L}]/gu, "");
+    if (leadUpper.length >= 1 && restMixed.length >= 1 && leadUpper.some(isUpperSurnameToken) && leadLetters.length >= 3 && restMixed.every(isLowerMixedOrInitial) && restMixed.some(isMixedCaseWord)) {
+      return {
+        given: restMixed[0],
+        additionalGiven: restMixed.length > 1 ? restMixed.slice(1).join(" ") : void 0,
+        family: leadUpper.join(" "),
+        familyFirst: true
+      };
+    }
+  }
+  return null;
+}
 function tryParseReversed(normalized, options = {}) {
+  const locale = options.locale ?? "en";
   const components = {};
   const text = extractNickname(normalized, components);
   const { nickname, fullGiven, pronouns, annotations } = components;
   const parts = text.split(",").map((p) => p.trim()).filter(Boolean);
-  if (parts.length < 2 || parts.length > 4) {
+  if (parts.length < 2 || parts.length > 6) {
     return null;
   }
-  if (looksLikeForwardNameWithCommaSuffix(parts)) {
+  if (looksLikeForwardNameWithCommaSuffix(parts, locale)) {
     return null;
   }
   const reasons = [];
+  if (fullGiven || pronouns || annotations?.length) {
+    reasons.push("HAS_PAREN_ANNOTATION");
+  }
   const familyPart = parts[0];
-  if (!familyPart || !tokenize(familyPart).every((t) => isNameLikeToken(t) || isParticle(t))) {
+  const familyPartTokens = tokenize(familyPart);
+  const allLowercase = normalized === normalized.toLowerCase();
+  const validFamilyTokens = familyPartTokens.length > 0 && familyPartTokens.every(
+    (t) => isReversedFamilyToken(t) || allLowercase && PLAIN_NAME_WORD_RE.test(t)
+  );
+  if (!validFamilyTokens) {
     return null;
   }
-  const givenPart = parts[1];
-  const givenTokens = extractPrefixes(tokenize(givenPart), components);
+  const givenPartComponents = {};
+  const givenPartClean = extractSuffixes(parts[1], givenPartComponents, locale);
+  const givenTokens = extractPrefixes(tokenize(givenPartClean), components, locale);
   const honorific = components.prefix;
   if (honorific)
     reasons.push("PERSON_HAS_HONORIFIC");
-  if (givenTokens.length === 0 || !isNameLikeToken(givenTokens[0])) {
+  const validFirstGiven = givenTokens.length > 0 && (isNameLikeToken(givenTokens[0]) || allLowercase && PLAIN_NAME_WORD_RE.test(givenTokens[0]));
+  if (!validFirstGiven) {
     return null;
   }
-  let suffix;
+  const suffixList = [];
+  if (givenPartComponents.suffix) {
+    suffixList.push(givenPartComponents.suffix);
+  }
   const remainingParts = parts.slice(2);
   for (const part of remainingParts) {
     const firstWord = part.split(/\s+/)[0];
-    if (looksLikeKnownOrHeuristicSuffix(firstWord) || looksLikeUnknownPostNominalChunk(part)) {
-      suffix = suffix ? `${suffix}, ${part}` : part;
-      reasons.push("PERSON_HAS_SUFFIX");
+    if (looksLikeKnownOrHeuristicSuffix(firstWord, locale) || looksLikeUnknownPostNominalChunk(part)) {
+      suffixList.push(part);
     } else {
       return null;
     }
   }
+  const suffix = suffixList.length > 0 ? suffixList.join(", ") : void 0;
+  if (suffix)
+    reasons.push("PERSON_HAS_SUFFIX");
   reasons.push("PERSON_REVERSED_FORMAT");
   const given = givenTokens[0];
-  const middle = givenTokens.length > 1 ? givenTokens.slice(1).join(" ") : void 0;
-  const familyTokens = tokenize(familyPart);
+  const additionalGiven = givenTokens.length > 1 ? givenTokens.slice(1).join(" ") : void 0;
   const family = familyPart;
-  const particles = extractParticles(familyTokens);
+  const particles = extractParticles(familyPartTokens);
   const confidence = suffix ? 1 : 0.75;
-  const additionalGiven = middle;
   const tokens = buildPersonTokens({
     honorific,
     given,
@@ -1913,23 +2512,9 @@ function tryParseReversed(normalized, options = {}) {
     }
   };
 }
-function extractParticles(familyTokens) {
-  const particles = [];
-  const multiWord = isMultiWordParticle(familyTokens);
-  if (multiWord) {
-    particles.push(multiWord);
-    return particles;
-  }
-  for (const token of familyTokens) {
-    if (isParticle(token)) {
-      particles.push(token);
-    } else {
-      break;
-    }
-  }
-  return particles;
-}
 function parseStandardFormat(normalized, options = {}) {
+  const locale = options.locale ?? "en";
+  const localeProfile = getLocaleProfile(locale);
   const reasons = [];
   let confidence = 0.5;
   let parseConfidence = 0.55;
@@ -1937,8 +2522,8 @@ function parseStandardFormat(normalized, options = {}) {
   const parseWarnings = [];
   const components = {};
   let text = extractNickname(normalized, components);
-  text = extractSuffixes(text, components);
-  const tokens = extractPrefixes(tokenize(text), components);
+  text = extractSuffixes(text, components, locale);
+  const tokens = extractPrefixes(tokenize(text), components, locale);
   const { prefix: honorific, nickname, suffix, fullGiven, pronouns, annotations } = components;
   if (honorific) {
     reasons.push("PERSON_HAS_HONORIFIC");
@@ -1958,6 +2543,7 @@ function parseStandardFormat(normalized, options = {}) {
   let middle;
   let additionalGiven;
   let family;
+  let reversed = false;
   let alternatives;
   let givenNameEvidence;
   let evidenceUsed = false;
@@ -1966,15 +2552,26 @@ function parseStandardFormat(normalized, options = {}) {
     reasons.push("AMBIGUOUS_SHORT_NAME");
     parseConfidence = 0.45;
   } else {
-    given = tokens[0];
     const particleStart = findParticleSurnameStart(tokens);
+    const upperSurname = (!options.inputOrder || options.inputOrder === "auto") && !isAllCaps(text) ? detectUppercaseSurname(tokens, locale) : null;
     if (options.inputOrder === "family-given") {
       family = tokens[0];
       given = tokens[1];
       additionalGiven = tokens.slice(2).join(" ") || void 0;
       middle = additionalGiven;
       parseConfidence = 1;
+    } else if (upperSurname) {
+      given = upperSurname.given;
+      additionalGiven = upperSurname.additionalGiven;
+      middle = additionalGiven;
+      family = upperSurname.family;
+      reversed = upperSurname.familyFirst;
+      parseConfidence = 0.9;
+    } else if (particleStart === 0) {
+      family = tokens.join(" ");
+      parseConfidence = 0.85;
     } else if (particleStart !== null) {
+      given = tokens[0];
       family = tokens.slice(particleStart).join(" ");
       if (particleStart > 1) {
         additionalGiven = tokens.slice(1, particleStart).join(" ");
@@ -1982,31 +2579,35 @@ function parseStandardFormat(normalized, options = {}) {
       }
       parseConfidence = 0.9;
     } else if (tokens.length === 2) {
+      given = tokens[0];
       family = tokens[1];
       parseConfidence = 0.9;
-    } else if (tokens.slice(1, -1).every((token) => /^\p{Lu}\.$/u.test(token))) {
+    } else if (tokens.slice(1, -1).every((token) => /^\p{Lu}\.?$/u.test(token))) {
+      given = tokens[0];
       additionalGiven = tokens.slice(1, -1).join(" ");
       middle = additionalGiven;
       family = tokens[tokens.length - 1];
       parseConfidence = 0.9;
     } else if (tokens.length === 3) {
+      given = tokens[0];
       const interior = tokens[1];
       const finalToken = tokens[2];
       givenNameEvidence = collectGivenNameEvidence(tokens, normalized, options, [1]);
       const interiorEvidence = evidenceAt(givenNameEvidence, 1);
+      const defaultCompound = localeProfile.preferCompoundFamily;
       alternatives = [
         {
           interpretation: "given-additional-family",
           given,
           additionalGiven: interior,
           family: finalToken,
-          confidence: interiorEvidence?.found ? 0.8 : 0.55
+          confidence: interiorEvidence?.found ? 0.8 : defaultCompound ? 0.35 : 0.55
         },
         {
           interpretation: "given-compound-family",
           given,
           family: `${interior} ${finalToken}`,
-          confidence: interiorEvidence?.found === false ? 0.75 : 0.45
+          confidence: interiorEvidence?.found === false ? 0.75 : defaultCompound ? 0.65 : 0.45
         }
       ];
       if (interiorEvidence?.found) {
@@ -2037,6 +2638,22 @@ function parseStandardFormat(normalized, options = {}) {
           interior,
           1
         ));
+      } else if (defaultCompound) {
+        family = `${interior} ${finalToken}`;
+        parseConfidence = 0.65;
+        formatConfidence = 0.9;
+        parseWarnings.push(makeWarning(
+          "AMBIGUOUS_MIDDLE_OR_FAMILY",
+          `Defaulted "${interior} ${finalToken}" to a compound family name for locale "${normalizeLocale(locale)}"; confirm if "${interior}" is an additional given name.`,
+          interior,
+          1
+        ));
+        parseWarnings.push(makeWarning(
+          "AMBIGUOUS_DOUBLE_SURNAME",
+          `The name may also be interpreted with "${interior}" as an additional given name.`,
+          interior,
+          1
+        ));
       } else {
         additionalGiven = interior;
         middle = interior;
@@ -2063,20 +2680,58 @@ function parseStandardFormat(normalized, options = {}) {
         ));
       }
     } else {
+      given = tokens[0];
       const interiorTokens = tokens.slice(1, -1);
       const interiorIndices = interiorTokens.map((_, offset) => offset + 1);
       givenNameEvidence = collectGivenNameEvidence(tokens, normalized, options, interiorIndices);
       const interiorEvidence = interiorTokens.map((_, offset) => evidenceAt(givenNameEvidence, offset + 1));
-      const allInteriorCheckedNotFound = interiorEvidence.length > 0 && interiorEvidence.every((e) => e?.found === false);
-      if (allInteriorCheckedNotFound) {
-        family = tokens.slice(1).join(" ");
+      let splitAt = null;
+      if (interiorEvidence.length > 0 && interiorEvidence.every((e) => e !== void 0)) {
+        const firstNotFound = interiorEvidence.findIndex((e) => e?.found === false);
+        if (firstNotFound !== -1 && interiorEvidence.slice(firstNotFound).every((e) => e?.found === false)) {
+          splitAt = firstNotFound + 1;
+        }
+      }
+      alternatives = [
+        {
+          interpretation: "given-additional-family",
+          given,
+          additionalGiven: interiorTokens.join(" "),
+          family: tokens[tokens.length - 1],
+          confidence: splitAt !== null ? 0.3 : 0.5
+        },
+        {
+          interpretation: "given-compound-family",
+          given,
+          additionalGiven: tokens.length === 4 ? tokens[1] : void 0,
+          family: tokens.length === 4 ? tokens.slice(2).join(" ") : tokens.slice(1).join(" "),
+          confidence: splitAt !== null ? 0.65 : 0.45
+        }
+      ];
+      if (splitAt !== null) {
+        additionalGiven = splitAt > 1 ? tokens.slice(1, splitAt).join(" ") : void 0;
+        middle = additionalGiven;
+        family = tokens.slice(splitAt).join(" ");
         evidenceUsed = true;
         parseConfidence = 0.65;
+        formatConfidence = 0.85;
+        parseWarnings.push(makeWarning(
+          "AMBIGUOUS_MIDDLE_OR_FAMILY",
+          `Interpreted "${tokens.slice(splitAt).join(" ")}" as possible compound family-name text using first-name evidence.`,
+          tokens[splitAt],
+          splitAt
+        ));
+        parseWarnings.push(makeWarning(
+          "LOSSY_DISPLAY_RISK",
+          "Compact display should preserve ambiguous tokens unless a consumer override confirms boundaries.",
+          tokens[splitAt],
+          splitAt
+        ));
       } else {
         additionalGiven = interiorTokens.join(" ") || void 0;
         middle = additionalGiven;
         family = tokens[tokens.length - 1];
-        parseConfidence = tokens.length > 3 ? 0.5 : 0.55;
+        parseConfidence = 0.5;
         formatConfidence = 0.85;
         parseWarnings.push(makeWarning(
           "AMBIGUOUS_MIDDLE_OR_FAMILY",
@@ -2143,7 +2798,7 @@ function parseStandardFormat(normalized, options = {}) {
       suffix,
       nickname,
       particles: particles.length > 0 ? particles : void 0,
-      reversed: false,
+      reversed,
       tokens: tokensOut,
       alternatives,
       givenNameEvidence
@@ -2157,7 +2812,8 @@ function detectPerson(normalized, options = {}) {
     const family = options.personParts.family?.normalize("NFC").trim() || void 0;
     if (!given && !family)
       throw new Error("personParts requires a non-empty given or family name.");
-    const base = tryParseReversed(normalized) ?? parseStandardFormat(normalized);
+    const base = tryParseReversed(normalized, options) ?? parseStandardFormat(normalized, options);
+    const derivedParticles = family ? extractParticles(tokenize(family)) : [];
     const entity = {
       ...base.entity,
       kind: "person",
@@ -2166,7 +2822,7 @@ function detectPerson(normalized, options = {}) {
       additionalGiven,
       family,
       familyParts: familyPartsFrom(family),
-      particles: family ? extractParticles(tokenize(family)) : void 0,
+      particles: derivedParticles.length > 0 ? derivedParticles : void 0,
       alternatives: void 0,
       givenNameEvidence: void 0
     };
@@ -2175,7 +2831,7 @@ function detectPerson(normalized, options = {}) {
       isPerson: true,
       confidence: 1,
       confidenceDetail: { kind: 1, parse: 1, format: 1 },
-      reasons: base.reasons,
+      reasons: base.reasons.length > 0 ? base.reasons : ["PERSON_STANDARD_FORMAT"],
       entity
     };
   }
@@ -2185,13 +2841,14 @@ function detectPerson(normalized, options = {}) {
   }
   return parseStandardFormat(normalized, options);
 }
-function buildPersonEntity(result, raw, normalized, locale = "en") {
+function buildPersonEntity(result, raw, normalized, locale = "en", extraReasons = []) {
+  const reasons = Array.from(/* @__PURE__ */ new Set([...result.reasons, ...extraReasons]));
   const meta = {
     raw,
     normalized,
     confidence: result.confidence,
     confidenceDetail: result.confidenceDetail,
-    reasons: result.reasons,
+    reasons,
     warnings: result.warnings,
     warningCodes: result.warningCodes,
     warningDetails: result.warningDetails,
@@ -2220,6 +2877,7 @@ function buildPersonEntity(result, raw, normalized, locale = "en") {
 }
 
 // src/delimiters.ts
+var LEADING_APOSTROPHE_PARTICLE_RE = /^['\u2018](?:t(?:\s|$)|s-|n(?:\s|$))/i;
 function scanDelimiters(text) {
   const protectedAt = [];
   const warnings = [];
@@ -2249,7 +2907,8 @@ function scanDelimiters(text) {
       continue;
     }
     const single = char === "'" || char === "\u2018";
-    const opensQuote = char === '"' || char === "\u201C" || single && (i === 0 || /[\s,;(<]/.test(text[i - 1])) && !/^[^\s<>]*@/.test(text.slice(i));
+    const isLeadingParticle = single && LEADING_APOSTROPHE_PARTICLE_RE.test(text.slice(i));
+    const opensQuote = char === '"' || char === "\u201C" || single && !isLeadingParticle && (i === 0 || /[\s,;(<]/.test(text[i - 1])) && !/^[^\s<>]*@/.test(text.slice(i));
     if (opensQuote && (!single || stack[stack.length - 1]?.close !== ">")) {
       quote = { close: char === "\u201C" ? "\u201D" : char === "\u2018" ? "\u2019" : char, index: i, single };
       protectedAt[i] = true;
@@ -2275,43 +2934,123 @@ function scanDelimiters(text) {
 }
 
 // src/detectors/compound.ts
-var PAIRED_HONORIFIC_PATTERNS = [
-  { pattern: /^mr\.?\s*[&+]\s*mrs\.?/i, first: "Mr.", second: "Mrs." },
-  { pattern: /^mr\.?\s+and\s+mrs\.?/i, first: "Mr.", second: "Mrs." },
-  { pattern: /^mr\.?\s*[&+]\s*ms\.?/i, first: "Mr.", second: "Ms." },
-  { pattern: /^mr\.?\s+and\s+ms\.?/i, first: "Mr.", second: "Ms." },
-  { pattern: /^mr\.?\s*[&+]\s*mr\.?/i, first: "Mr.", second: "Mr." },
-  { pattern: /^mr\.?\s+and\s+mr\.?/i, first: "Mr.", second: "Mr." },
-  { pattern: /^mrs\.?\s*[&+]\s*mrs\.?/i, first: "Mrs.", second: "Mrs." },
-  { pattern: /^mrs\.?\s+and\s+mrs\.?/i, first: "Mrs.", second: "Mrs." },
-  { pattern: /^ms\.?\s*[&+]\s*ms\.?/i, first: "Ms.", second: "Ms." },
-  { pattern: /^ms\.?\s+and\s+ms\.?/i, first: "Ms.", second: "Ms." },
-  { pattern: /^dr\.?\s*[&+]\s*mrs\.?/i, first: "Dr.", second: "Mrs." },
-  { pattern: /^dr\.?\s+and\s+mrs\.?/i, first: "Dr.", second: "Mrs." },
-  { pattern: /^dr\.?\s*[&+]\s*mr\.?/i, first: "Dr.", second: "Mr." },
-  { pattern: /^dr\.?\s+and\s+mr\.?/i, first: "Dr.", second: "Mr." },
-  { pattern: /^dr\.?\s*[&+]\s*ms\.?/i, first: "Dr.", second: "Ms." },
-  { pattern: /^dr\.?\s+and\s+ms\.?/i, first: "Dr.", second: "Ms." },
-  { pattern: /^dr\.?\s*[&+]\s*dr\.?/i, first: "Dr.", second: "Dr." },
-  { pattern: /^dr\.?\s+and\s+dr\.?/i, first: "Dr.", second: "Dr." }
-];
-var PLURAL_HONORIFICS = {
-  "drs": "Dr.",
-  "drs.": "Dr.",
-  "doctors": "Dr.",
-  "messrs": "Mr.",
-  "messrs.": "Mr.",
-  "messieurs": "Mr.",
-  "mmes": "Mrs.",
-  "mmes.": "Mrs.",
-  "mesdames": "Mrs.",
-  "profs": "Prof.",
-  "profs.": "Prof.",
-  "professors": "Prof.",
-  "revs": "Rev.",
-  "revs.": "Rev.",
-  "reverends": "Rev."
+var PAIRABLE_HONORIFICS = {
+  mr: "Mr.",
+  mrs: "Mrs.",
+  ms: "Ms.",
+  miss: "Miss",
+  mx: "Mx",
+  dr: "Dr.",
+  dra: "Dra.",
+  prof: "Prof.",
+  profa: "Profa.",
+  rev: "Rev.",
+  capt: "Capt.",
+  col: "Col.",
+  gen: "Gen.",
+  maj: "Maj.",
+  sir: "Sir",
+  lady: "Lady",
+  lord: "Lord",
+  dame: "Dame",
+  m: "M.",
+  monsieur: "Monsieur",
+  mme: "Mme",
+  madame: "Madame",
+  mlle: "Mlle",
+  sr: "Sr.",
+  sra: "Sra.",
+  srta: "Srta."
 };
+var SYMBOL_PAIRED_HONORIFIC_RE = new RegExp(
+  `^(${Object.keys(PAIRABLE_HONORIFICS).join("|")})\\.?\\s*(&|\\+)\\s*(${Object.keys(PAIRABLE_HONORIFICS).join("|")})\\.?(?=\\s+|$)`,
+  "i"
+);
+var WORD_PAIRED_HONORIFIC_RE = new RegExp(
+  `^(${Object.keys(PAIRABLE_HONORIFICS).join("|")})\\.?\\s+(and|et|y|e)\\s+(${Object.keys(PAIRABLE_HONORIFICS).join("|")})\\.?(?=\\s+|$)`,
+  "i"
+);
+var PLURAL_HONORIFICS = {
+  drs: "Dr.",
+  "drs.": "Dr.",
+  doctors: "Dr.",
+  messrs: "Mr.",
+  "messrs.": "Mr.",
+  messieurs: "Mr.",
+  mmes: "Mrs.",
+  "mmes.": "Mrs.",
+  mesdames: "Mrs.",
+  profs: "Prof.",
+  "profs.": "Prof.",
+  professors: "Prof.",
+  revs: "Rev.",
+  "revs.": "Rev.",
+  reverends: "Rev.",
+  // French
+  mm: "M.",
+  "mm.": "M.",
+  mlles: "Mlle",
+  "mlles.": "Mlle",
+  mesdemoiselles: "Mlle",
+  // Spanish
+  sres: "Sr.",
+  "sres.": "Sr.",
+  senores: "Sr.",
+  "se\xF1ores": "Sr.",
+  sras: "Sra.",
+  "sras.": "Sra.",
+  senoras: "Sra.",
+  "se\xF1oras": "Sra.",
+  dres: "Dr.",
+  "dres.": "Dr.",
+  doctores: "Dr."
+};
+var NON_PERSON_SIDE_WORDS = /* @__PURE__ */ new Set([
+  "research",
+  "development",
+  "sons",
+  "daughters",
+  "brothers",
+  "bros",
+  "sisters",
+  "associates",
+  "partners",
+  "friends",
+  "family",
+  "household",
+  "crafts",
+  "arts",
+  "sales",
+  "support",
+  "marketing",
+  "finance",
+  "operations",
+  "logistics",
+  "consulting",
+  "engineering",
+  "manufacturing",
+  "services",
+  "solutions",
+  "holdings",
+  "enterprises",
+  "supply",
+  "supplies",
+  "equipment",
+  "products",
+  "industries",
+  "technologies",
+  "systems",
+  "communications",
+  "media",
+  "company",
+  "co",
+  "corp",
+  "inc",
+  "llc",
+  "ltd",
+  "group",
+  "management"
+]);
 var SINGLE_HONORIFIC_RE = PERSON_HONORIFIC_RE;
 function getConnectorType(connector) {
   const lower = connector.toLowerCase().trim();
@@ -2323,42 +3062,88 @@ function getConnectorType(connector) {
     return "+";
   if (lower === "et")
     return "et";
+  if (lower === "y")
+    return "y";
+  if (lower === "e")
+    return "e";
   return "unknown";
 }
-function detectPairedHonorifics(text) {
-  for (const pair of PAIRED_HONORIFIC_PATTERNS) {
-    if (pair.pattern.test(text)) {
-      return pair;
+function detectPairedHonorifics(text, locale) {
+  const match = text.match(SYMBOL_PAIRED_HONORIFIC_RE) || text.match(WORD_PAIRED_HONORIFIC_RE);
+  if (!match)
+    return null;
+  const rawFirst = match[1];
+  const rawConnector = match[2];
+  const rawSecond = match[3];
+  const firstKey = rawFirst.toLowerCase();
+  const secondKey = rawSecond.toLowerCase();
+  const connLower = rawConnector.toLowerCase();
+  const lang = normalizeLocale(locale);
+  const isSpanishPair = ["sr", "sra", "srta", "dr", "dra"].includes(firstKey) && ["sr", "sra", "srta", "dr", "dra"].includes(secondKey);
+  if ((connLower === "y" || connLower === "e") && lang !== "es" && !isSpanishPair) {
+    return null;
+  }
+  const isFrenchPair = ["m", "monsieur", "mme", "madame", "mlle"].includes(firstKey) && ["m", "monsieur", "mme", "madame", "mlle"].includes(secondKey);
+  if (connLower === "et" && lang !== "fr" && !isFrenchPair) {
+    return null;
+  }
+  const firstTokenInText = text.slice(0, match[0].length).split(/\s+/)[0];
+  const firstDotted = firstTokenInText.includes(".");
+  const secondDotted = match[0].endsWith(".");
+  if (firstKey === "m") {
+    if (lang !== "fr" && (!firstDotted || !["mme", "madame", "mlle"].includes(secondKey))) {
+      return null;
     }
   }
-  return null;
+  if (secondKey === "m") {
+    if (lang !== "fr" && (!secondDotted || !["mme", "madame", "mlle"].includes(firstKey))) {
+      return null;
+    }
+  }
+  const first = PAIRABLE_HONORIFICS[firstKey];
+  const second = PAIRABLE_HONORIFICS[secondKey];
+  if (!first || !second)
+    return null;
+  return {
+    matchLength: match[0].length,
+    first,
+    second,
+    connector: getConnectorType(rawConnector)
+  };
 }
-function detectPluralHonorific(text) {
+function detectPluralHonorific(text, locale) {
   const tokens = tokenize(text);
   if (tokens.length === 0)
     return null;
   const firstToken = tokens[0].toLowerCase();
-  const singular = Object.prototype.hasOwnProperty.call(PLURAL_HONORIFICS, firstToken) ? PLURAL_HONORIFICS[firstToken] : void 0;
-  if (singular) {
-    const remainder = tokens.slice(1).join(" ");
-    return { plural: tokens[0], singular, remainder };
+  if (!Object.prototype.hasOwnProperty.call(PLURAL_HONORIFICS, firstToken))
+    return null;
+  const lang = normalizeLocale(locale);
+  let singular = PLURAL_HONORIFICS[firstToken];
+  if (lang === "fr" && (firstToken === "messieurs" || firstToken === "mm" || firstToken === "mm.")) {
+    singular = "M.";
+  } else if (lang === "fr" && (firstToken === "mmes" || firstToken === "mmes." || firstToken === "mesdames")) {
+    singular = "Mme";
   }
-  return null;
+  const remainder = tokens.slice(1).join(" ");
+  return { plural: tokens[0], singular, remainder };
 }
-function parseMemberTokens(text) {
+function parseMemberTokens(text, options = {}) {
   const honorific = text.match(SINGLE_HONORIFIC_RE);
   if (honorific && honorific[0].length === text.length) {
     return { honorific: text.trim(), raw: text };
   }
-  const parsed = detectPerson(text).entity;
+  const parsed = detectPerson(text, options).entity;
   return { ...parsed, raw: text };
 }
-function connectorMatches(text) {
+function connectorMatches(text, locale = "en") {
+  const lang = normalizeLocale(locale);
   const { protectedAt } = scanDelimiters(text);
-  return [...text.matchAll(/(?:^|\s)(&|and|\+|et|;|\||\/)(?=\s|$)/gi)].filter((match) => !protectedAt[match.index + match[0].search(/\S/)]);
+  const connectorRe = lang === "es" ? /(?:^|\s)(&|and|\+|et|y|e|;|\||\/)(?=\s|$)/gi : /(?:^|\s)(&|and|\+|et|;|\||\/)(?=\s|$)/gi;
+  return [...text.matchAll(connectorRe)].filter((match) => !protectedAt[match.index + match[0].search(/\S/)]);
 }
-function splitMembers(text) {
-  const matches = connectorMatches(text);
+function splitMembers(text, locale = "en") {
+  const matches = connectorMatches(text, locale);
   const parts = [];
   let start = 0;
   for (const match of matches) {
@@ -2366,16 +3151,48 @@ function splitMembers(text) {
     start = match.index + match[0].length;
   }
   parts.push(text.slice(start).trim());
+  if (parts.length === 2 && parts[0].includes(",")) {
+    const leftRaw = parts[0];
+    const hasTrailingComma = /,\s*$/.test(leftRaw);
+    const commaItems = leftRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const allSingleTokens = commaItems.length >= 2 && commaItems.every((item) => tokenize(item).length === 1 && isNameLikeToken(item));
+    if (allSingleTokens && (hasTrailingComma || commaItems.length >= 3)) {
+      return [...commaItems, parts[1]];
+    }
+  }
   return parts;
 }
-function detectMembers(text, honorific) {
-  const matches = connectorMatches(text);
-  const names = splitMembers(text);
-  if (!matches.length || names.some((name) => !tokenize(name).some(isNameLikeToken))) {
+function looksLikeNonPersonCompound(names) {
+  return names.some((name) => {
+    const tokens = tokenize(name).map((t) => t.toLowerCase().replace(/[.,]+$/, ""));
+    if (tokens.length === 0)
+      return false;
+    if (tokens.every((t) => NON_PERSON_SIDE_WORDS.has(t)))
+      return true;
+    if (tokens.length >= 2 && (tokens[tokens.length - 1] === "family" || tokens[tokens.length - 1] === "household")) {
+      return true;
+    }
+    return false;
+  });
+}
+function detectMembers(text, options = {}, honorific) {
+  const locale = options.locale ?? "en";
+  const matches = connectorMatches(text, locale);
+  if (!matches.length) {
     return { isCompound: false, confidence: 0, reasons: [] };
   }
+  const names = splitMembers(text, locale);
+  if (names.some((name) => !tokenize(name).some(isNameLikeToken))) {
+    return { isCompound: false, confidence: 0, reasons: [] };
+  }
+  if (matches.length === 1 && /^[ye]$/.test(matches[0][1]) && tokenize(names[0]).length >= 2 && tokenize(names[1]).length === 1) {
+    return { isCompound: false, confidence: 0, reasons: [] };
+  }
+  if (!honorific && looksLikeNonPersonCompound(names)) {
+    return { isCompound: false, isNonPersonGroup: true, confidence: 0, reasons: [] };
+  }
   const parts = names.map((name) => honorific ? honorific + " " + name : name);
-  const parsed = parts.map(parseMemberTokens);
+  const parsed = parts.map((p) => parseMemberTokens(p, options));
   const families = [...new Set(parsed.map((p) => p.family?.toLowerCase()).filter(Boolean))];
   const sharedFamily = families.length === 1 && (parsed[parsed.length - 1].family || parsed[0].reversed) ? parsed.find((p) => p.family)?.family : void 0;
   return {
@@ -2387,89 +3204,102 @@ function detectMembers(text, honorific) {
     reasons: ["COMPOUND_CONNECTOR", ...sharedFamily ? ["COMPOUND_SHARED_FAMILY"] : []]
   };
 }
-function detectCompound(normalized) {
+function detectCompound(normalized, options = {}) {
+  const locale = options.locale ?? "en";
   const reasons = [];
-  const pairedMatch = detectPairedHonorifics(normalized);
+  const pairedMatch = detectPairedHonorifics(normalized, locale);
   if (pairedMatch) {
-    const remainder = normalized.replace(pairedMatch.pattern, "").trim();
-    const tokens = tokenize(remainder);
-    reasons.push("COMPOUND_CONNECTOR");
-    reasons.push("COMPOUND_PAIRED_HONORIFIC");
-    if (tokens.length === 1 && isNameLikeToken(tokens[0])) {
-      reasons.push("COMPOUND_SHARED_FAMILY");
-      return {
-        isCompound: true,
-        confidence: 0.75,
-        reasons,
-        connector: "&",
-        leftPart: pairedMatch.first,
-        rightPart: pairedMatch.second,
-        sharedFamily: tokens[0],
-        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
-      };
-    }
-    if (tokens.length === 2 && isNameLikeToken(tokens[0]) && isNameLikeToken(tokens[1])) {
-      reasons.push("COMPOUND_SHARED_FAMILY");
-      return {
-        isCompound: true,
-        confidence: 1,
-        reasons,
-        connector: "&",
-        leftPart: `${pairedMatch.first} ${tokens[0]}`,
-        rightPart: pairedMatch.second,
-        sharedFamily: tokens[1],
-        pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
-      };
-    }
-    const innerConnectorMatch = connectorMatches(remainder)[0];
-    if (innerConnectorMatch) {
-      const connectorIdx = innerConnectorMatch.index;
-      const fullMatch = innerConnectorMatch[0];
-      const connector = innerConnectorMatch[1] || innerConnectorMatch[2];
-      const leftName = remainder.slice(0, connectorIdx).trim();
-      const rightName = remainder.slice(connectorIdx + fullMatch.length).trim();
-      if (leftName && rightName) {
-        const sharedFamily = detectMembers(remainder).sharedFamily;
-        if (sharedFamily)
-          reasons.push("COMPOUND_SHARED_FAMILY");
+    const remainder = normalized.slice(pairedMatch.matchLength).trim();
+    if (remainder) {
+      reasons.push("COMPOUND_CONNECTOR", "COMPOUND_PAIRED_HONORIFIC");
+      const innerConnectorMatch = connectorMatches(remainder, locale)[0];
+      if (innerConnectorMatch) {
+        const connectorIdx = innerConnectorMatch.index;
+        const fullMatch = innerConnectorMatch[0];
+        const connector = innerConnectorMatch[1];
+        const leftName = remainder.slice(0, connectorIdx).trim();
+        const rightName = remainder.slice(connectorIdx + fullMatch.length).trim();
+        if (leftName && rightName) {
+          const sharedFamily2 = detectMembers(remainder, options).sharedFamily;
+          if (sharedFamily2)
+            reasons.push("COMPOUND_SHARED_FAMILY");
+          return {
+            isCompound: true,
+            confidence: sharedFamily2 ? 1 : 0.75,
+            reasons,
+            connector: getConnectorType(connector),
+            leftPart: `${pairedMatch.first} ${leftName}`.trim(),
+            rightPart: `${pairedMatch.second} ${rightName}`.trim(),
+            parts: splitMembers(remainder, locale).map((name, index) => index === 0 ? pairedMatch.first + " " + name : index === 1 ? pairedMatch.second + " " + name : name),
+            sharedFamily: sharedFamily2,
+            pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
+          };
+        }
+      }
+      const parsedRemainder = detectPerson(remainder, options).entity;
+      if (parsedRemainder && parsedRemainder.given && parsedRemainder.family) {
+        reasons.push("COMPOUND_SHARED_FAMILY");
         return {
           isCompound: true,
-          confidence: sharedFamily ? 1 : 0.75,
+          confidence: 1,
           reasons,
-          connector: getConnectorType(connector),
-          leftPart: `${pairedMatch.first} ${leftName}`.trim(),
-          rightPart: `${pairedMatch.second} ${rightName}`.trim(),
-          parts: splitMembers(remainder).map((name, index) => index === 0 ? pairedMatch.first + " " + name : index === 1 ? pairedMatch.second + " " + name : name),
-          sharedFamily,
-          pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
+          connector: pairedMatch.connector,
+          leftPart: `${pairedMatch.first} ${remainder}`,
+          rightPart: pairedMatch.second,
+          sharedFamily: parsedRemainder.family,
+          pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second },
+          pairedPrimaryMember: {
+            ...parsedRemainder,
+            honorific: pairedMatch.first
+          }
         };
       }
-    }
-    if (remainder) {
+      if (parsedRemainder && parsedRemainder.given && !parsedRemainder.family && parsedRemainder.suffix) {
+        reasons.push("COMPOUND_SHARED_FAMILY");
+        return {
+          isCompound: true,
+          confidence: 0.75,
+          reasons,
+          connector: pairedMatch.connector,
+          leftPart: `${pairedMatch.first} ${remainder}`,
+          rightPart: pairedMatch.second,
+          sharedFamily: parsedRemainder.given,
+          pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second },
+          pairedPrimaryMember: {
+            kind: "person",
+            honorific: pairedMatch.first,
+            family: parsedRemainder.given,
+            familyParts: [parsedRemainder.given],
+            suffix: parsedRemainder.suffix
+          }
+        };
+      }
+      const sharedFamily = parsedRemainder?.family || remainder;
       reasons.push("COMPOUND_SHARED_FAMILY");
       return {
         isCompound: true,
         confidence: 0.75,
         reasons,
-        connector: "&",
+        connector: pairedMatch.connector,
         leftPart: pairedMatch.first,
         rightPart: pairedMatch.second,
-        sharedFamily: remainder,
+        sharedFamily,
         pairedHonorifics: { first: pairedMatch.first, second: pairedMatch.second }
       };
     }
   }
-  const pluralMatch = detectPluralHonorific(normalized);
+  const pluralMatch = detectPluralHonorific(normalized, locale);
   if (pluralMatch) {
-    const result = detectMembers(pluralMatch.remainder, pluralMatch.singular);
+    const result = detectMembers(pluralMatch.remainder, options, pluralMatch.singular);
     if (result.isCompound) {
       result.reasons.push("COMPOUND_PLURAL_HONORIFIC");
       return { ...result, pluralHonorific: pluralMatch.plural, singularHonorific: pluralMatch.singular };
     }
   }
-  return detectMembers(normalized);
+  return detectMembers(normalized, options);
 }
-function parseCompoundMember(text, raw, sharedFamily, inheritedHonorific, locale = "en") {
+function parseCompoundMember(text, raw, sharedFamily, inheritedHonorific, options = {}) {
+  const locale = options.locale ?? "en";
   const meta = {
     raw,
     normalized: text,
@@ -2478,21 +3308,20 @@ function parseCompoundMember(text, raw, sharedFamily, inheritedHonorific, locale
     locale
   };
   if (!text.trim()) {
-    return {
-      kind: "unknown",
-      text,
-      meta
-    };
+    return { kind: "unknown", text, meta };
   }
-  const parsed = parseMemberTokens(text);
+  const parsed = parseMemberTokens(text, options);
   const honorific = parsed.honorific || inheritedHonorific;
   let family = parsed.family;
   if (!family && sharedFamily) {
     family = sharedFamily;
   }
-  if (parsed.family && sharedFamily && parsed.family.toLowerCase() === sharedFamily.toLowerCase()) {
-  } else if (parsed.family && sharedFamily) {
-    family = parsed.family;
+  const familyParts = family?.split(/\s+/).filter(Boolean);
+  let particles = parsed.particles;
+  if (!particles && familyParts && familyParts.length > 1) {
+    const derived = extractParticles(familyParts);
+    if (derived.length > 0)
+      particles = derived;
   }
   return {
     kind: "person",
@@ -2504,20 +3333,22 @@ function parseCompoundMember(text, raw, sharedFamily, inheritedHonorific, locale
     pronouns: parsed.pronouns,
     annotations: parsed.annotations,
     nickname: parsed.nickname,
-    particles: parsed.particles,
+    particles,
     reversed: parsed.reversed,
     family,
-    familyParts: family?.split(/\s+/),
+    familyParts,
     suffix: parsed.suffix,
     meta
   };
 }
-function buildCompoundEntity(result, raw, normalized, locale = "en") {
+function buildCompoundEntity(result, raw, normalized, options = {}, extraReasons = []) {
+  const locale = options.locale ?? "en";
+  const reasons = Array.from(/* @__PURE__ */ new Set([...result.reasons, ...extraReasons]));
   const meta = {
     raw,
     normalized,
     confidence: result.confidence,
-    reasons: result.reasons,
+    reasons,
     locale
   };
   if (result.parts) {
@@ -2525,11 +3356,47 @@ function buildCompoundEntity(result, raw, normalized, locale = "en") {
       kind: "compound",
       connector: result.connector || "unknown",
       sharedFamily: result.sharedFamily,
-      members: result.parts.map((text) => parseCompoundMember(text, text, result.sharedFamily, void 0, locale)),
+      members: result.parts.map((text) => parseCompoundMember(text, text, result.sharedFamily, void 0, options)),
       meta
     };
   }
   const members = [];
+  const sharedFamilyParts = result.sharedFamily?.split(/\s+/).filter(Boolean);
+  const sharedParticles = sharedFamilyParts && sharedFamilyParts.length > 1 ? extractParticles(sharedFamilyParts) : [];
+  if (result.pairedPrimaryMember && result.pairedHonorifics) {
+    const primary = result.pairedPrimaryMember;
+    members.push({
+      ...primary,
+      meta: {
+        raw: result.leftPart || raw,
+        normalized: result.leftPart || normalized,
+        confidence: 0.75,
+        reasons: [],
+        locale
+      }
+    });
+    members.push({
+      kind: "person",
+      honorific: result.pairedHonorifics.second,
+      family: result.sharedFamily,
+      familyParts: sharedFamilyParts,
+      particles: sharedParticles.length > 0 ? sharedParticles : void 0,
+      meta: {
+        raw: result.pairedHonorifics.second,
+        normalized: result.pairedHonorifics.second,
+        confidence: 0.5,
+        reasons: [],
+        locale
+      }
+    });
+    return {
+      kind: "compound",
+      connector: result.connector || "unknown",
+      members,
+      sharedFamily: result.sharedFamily,
+      meta
+    };
+  }
   if (result.leftPart) {
     const inheritedHonorific = result.pairedHonorifics?.first || result.singularHonorific;
     const leftText = result.leftPart;
@@ -2540,13 +3407,9 @@ function buildCompoundEntity(result, raw, normalized, locale = "en") {
         kind: "person",
         honorific: inheritedHonorific,
         family: result.sharedFamily,
-        meta: {
-          raw: leftText,
-          normalized: leftText,
-          confidence: 0.5,
-          reasons: [],
-          locale
-        }
+        familyParts: sharedFamilyParts,
+        particles: sharedParticles.length > 0 ? sharedParticles : void 0,
+        meta: { raw: leftText, normalized: leftText, confidence: 0.5, reasons: [], locale }
       });
     } else {
       members.push(parseCompoundMember(
@@ -2554,7 +3417,7 @@ function buildCompoundEntity(result, raw, normalized, locale = "en") {
         leftText,
         result.sharedFamily,
         hasOwnHonorific ? void 0 : inheritedHonorific,
-        locale
+        options
       ));
     }
   }
@@ -2568,13 +3431,9 @@ function buildCompoundEntity(result, raw, normalized, locale = "en") {
         kind: "person",
         honorific: inheritedHonorific,
         family: result.sharedFamily,
-        meta: {
-          raw: result.rightPart,
-          normalized: rightText,
-          confidence: 0.5,
-          reasons: [],
-          locale
-        }
+        familyParts: sharedFamilyParts,
+        particles: sharedParticles.length > 0 ? sharedParticles : void 0,
+        meta: { raw: result.rightPart, normalized: rightText, confidence: 0.5, reasons: [], locale }
       });
     } else {
       members.push(parseCompoundMember(
@@ -2582,7 +3441,7 @@ function buildCompoundEntity(result, raw, normalized, locale = "en") {
         result.rightPart,
         result.sharedFamily,
         hasOwnHonorific ? void 0 : inheritedHonorific,
-        locale
+        options
       ));
     }
   }
@@ -2597,7 +3456,34 @@ function buildCompoundEntity(result, raw, normalized, locale = "en") {
 
 // src/detectors/family.ts
 var FAMILY_WORD_END_RE = /\b(family|household)\s*$/i;
-var FAMILY_WORD_RE = /\b(family|household)\b/i;
+var FAMILY_WORD_RE = /\b(family|household|famille|familia)\b/i;
+var FRENCH_FAMILY_START_RE = /^(?:(la)\s+)?(famille)\s+(.+)$/i;
+var SPANISH_FAMILY_START_RE = /^(?:(la)\s+)?(familia)\s+(.+)$/i;
+var FRENCH_LES_RE = /^(les)\s+(.+)$/i;
+var SPANISH_LOS_RE = /^(los)\s+(.+)$/i;
+var NON_FAMILY_PLACE_NAMES = /* @__PURE__ */ new Set([
+  "los angeles",
+  "los alamos",
+  "los gatos",
+  "los altos",
+  "los banos",
+  "los cabos",
+  "los mochis",
+  "los teques",
+  "los reyes",
+  "los olivos"
+]);
+function isSingleSurnamePhrase(phrase) {
+  const tokens = tokenize(phrase);
+  if (tokens.length === 0)
+    return false;
+  let i = 0;
+  while (i < tokens.length - 1 && isParticle(tokens[i])) {
+    i++;
+  }
+  const coreTokens = tokens.slice(i);
+  return coreTokens.length === 1 && isNameLikeToken(coreTokens[0]);
+}
 function hasGivenNameTokens(text) {
   const tokens = tokenize(text);
   const familyWordIdx = tokens.findIndex((t) => /^(family|household)$/i.test(t));
@@ -2607,52 +3493,121 @@ function hasGivenNameTokens(text) {
   }
   return false;
 }
-function detectFamily(normalized) {
+function detectFamily(normalized, locale = "en") {
+  const lang = normalizeLocale(locale);
+  const clean = stripAnnotationsForClassification(normalized);
+  if (!clean)
+    return { isFamily: false, confidence: 0, reasons: [] };
   const reasons = [];
-  let confidence = 0.5;
-  let kind = "family";
-  let style = "familyWord";
-  let familyName = normalized;
-  let article;
-  let familyWord;
-  const hasThe = startsWithThe(normalized);
+  const frFamilyMatch = clean.match(FRENCH_FAMILY_START_RE);
+  if (frFamilyMatch) {
+    const surname = frFamilyMatch[3].trim();
+    if (surname) {
+      if (frFamilyMatch[1])
+        reasons.push("FAMILY_STARTS_WITH_THE");
+      reasons.push("FAMILY_HAS_FAMILY_WORD");
+      return {
+        isFamily: true,
+        confidence: 1,
+        reasons,
+        entity: {
+          kind: "family",
+          article: frFamilyMatch[1] ? "La" : void 0,
+          familyName: surname,
+          style: "familyWord",
+          familyWord: "Famille"
+        }
+      };
+    }
+  }
+  const esFamilyMatch = clean.match(SPANISH_FAMILY_START_RE);
+  if (esFamilyMatch) {
+    const surname = esFamilyMatch[3].trim();
+    if (surname) {
+      if (esFamilyMatch[1])
+        reasons.push("FAMILY_STARTS_WITH_THE");
+      reasons.push("FAMILY_HAS_FAMILY_WORD");
+      return {
+        isFamily: true,
+        confidence: 1,
+        reasons,
+        entity: {
+          kind: "family",
+          article: esFamilyMatch[1] ? "La" : void 0,
+          familyName: surname,
+          style: "familyWord",
+          familyWord: "Familia"
+        }
+      };
+    }
+  }
+  if (lang === "fr") {
+    const frLesMatch = clean.match(FRENCH_LES_RE);
+    if (frLesMatch && isSingleSurnamePhrase(frLesMatch[2])) {
+      reasons.push("FAMILY_STARTS_WITH_THE", "FAMILY_PLURAL_SURNAME", "AMBIGUOUS_THE_PLURAL");
+      return {
+        isFamily: true,
+        confidence: 0.5,
+        reasons,
+        entity: {
+          kind: "family",
+          article: "Les",
+          familyName: frLesMatch[2].trim(),
+          style: "pluralSurname"
+        }
+      };
+    }
+  }
+  if (lang === "es" && !NON_FAMILY_PLACE_NAMES.has(clean.toLowerCase())) {
+    const esLosMatch = clean.match(SPANISH_LOS_RE);
+    if (esLosMatch && isSingleSurnamePhrase(esLosMatch[2])) {
+      reasons.push("FAMILY_STARTS_WITH_THE", "FAMILY_PLURAL_SURNAME", "AMBIGUOUS_THE_PLURAL");
+      return {
+        isFamily: true,
+        confidence: 0.5,
+        reasons,
+        entity: {
+          kind: "family",
+          article: "Los",
+          familyName: esLosMatch[2].trim(),
+          style: "pluralSurname"
+        }
+      };
+    }
+  }
+  const hasThe = startsWithThe(clean);
   if (hasThe) {
     reasons.push("FAMILY_STARTS_WITH_THE");
-    article = "The";
   }
-  const withoutThe = hasThe ? stripLeadingThe(normalized) : normalized;
+  const withoutThe = hasThe ? stripLeadingThe(clean) : clean;
   const familyWordMatch = withoutThe.match(FAMILY_WORD_END_RE);
   if (familyWordMatch) {
-    reasons.push("FAMILY_ENDS_WITH_FAMILY");
-    reasons.push("FAMILY_HAS_FAMILY_WORD");
-    confidence = 1;
-    const word = familyWordMatch[1].toLowerCase();
-    kind = word === "household" ? "household" : "family";
-    familyWord = word === "household" ? "Household" : "Family";
-    style = "familyWord";
-    familyName = withoutThe.slice(0, familyWordMatch.index).trim();
-    if (hasGivenNameTokens(withoutThe)) {
-      confidence = 0.75;
+    const familyName = withoutThe.slice(0, familyWordMatch.index).trim();
+    if (!familyName) {
+      return { isFamily: false, confidence: 0, reasons: [] };
     }
+    reasons.push("FAMILY_ENDS_WITH_FAMILY", "FAMILY_HAS_FAMILY_WORD");
+    const word = familyWordMatch[1].toLowerCase();
+    const kind = word === "household" ? "household" : "family";
+    const familyWord = word === "household" ? "Household" : "Family";
+    const confidence = hasGivenNameTokens(withoutThe) ? 0.75 : 1;
     return {
       isFamily: true,
       confidence,
       reasons,
       entity: {
         kind,
-        article,
+        article: hasThe ? "The" : void 0,
         familyName,
-        style,
+        style: "familyWord",
         familyWord
       }
     };
   }
-  if (hasThe && hasPluralSurnameEnding(withoutThe)) {
+  if (hasThe && hasPluralSurnameEnding(withoutThe) && isSingleSurnamePhrase(withoutThe)) {
     reasons.push("FAMILY_PLURAL_SURNAME");
-    style = "pluralSurname";
-    familyName = withoutThe.trim();
-    confidence = 0.75;
-    if (!FAMILY_WORD_RE.test(normalized)) {
+    let confidence = 0.75;
+    if (!FAMILY_WORD_RE.test(clean)) {
       reasons.push("AMBIGUOUS_THE_PLURAL");
       confidence = 0.5;
     }
@@ -2661,24 +3616,22 @@ function detectFamily(normalized) {
       confidence,
       reasons,
       entity: {
-        kind,
-        article,
-        familyName,
-        style
+        kind: "family",
+        article: "The",
+        familyName: withoutThe.trim(),
+        style: "pluralSurname"
       }
     };
   }
-  if (hasThe) {
-    return { isFamily: false, confidence: 0, reasons: [] };
-  }
   return { isFamily: false, confidence: 0, reasons: [] };
 }
-function buildFamilyEntity(result, raw, normalized, locale = "en") {
+function buildFamilyEntity(result, raw, normalized, locale = "en", extraReasons = []) {
+  const reasons = Array.from(/* @__PURE__ */ new Set([...result.reasons, ...extraReasons]));
   const meta = {
     raw,
     normalized,
     confidence: result.confidence,
-    reasons: result.reasons,
+    reasons,
     locale
   };
   return {
@@ -2692,6 +3645,34 @@ function buildFamilyEntity(result, raw, normalized, locale = "en") {
 }
 
 // src/classifier.ts
+var BARE_GENERIC_TOKENS = /* @__PURE__ */ new Set([
+  "trust",
+  "bank",
+  "inc",
+  "llc",
+  "llp",
+  "lp",
+  "ltd",
+  "corp",
+  "plc",
+  "gmbh",
+  "company",
+  "corporation",
+  "incorporated",
+  "limited",
+  "foundation",
+  "family",
+  "household",
+  "famille",
+  "familia",
+  "school",
+  "church",
+  "hospital",
+  "university",
+  "college",
+  "press",
+  "department"
+]);
 function classifyName(input, options = {}) {
   const raw = input;
   const locale = options.locale ?? "en";
@@ -2703,48 +3684,72 @@ function classifyName(input, options = {}) {
   const angleBracketResult = extractAngleBrackets(normalized);
   if (angleBracketResult && hasAtSymbol(angleBracketResult.bracket)) {
     normalized = angleBracketResult.display || normalized;
-    if (hasAtSymbol(angleBracketResult.bracket)) {
-      reasons.push("HAS_EMAIL_OR_HANDLE");
-    }
+    reasons.push("HAS_EMAIL_OR_HANDLE");
   }
   if (hasAtSymbol(normalized)) {
-    reasons.push("HAS_EMAIL_OR_HANDLE");
+    if (!reasons.includes("HAS_EMAIL_OR_HANDLE")) {
+      reasons.push("HAS_EMAIL_OR_HANDLE");
+    }
     return applyStrict(buildUnknown(raw, normalized, locale, reasons), options);
   }
   if (isAllCaps(normalized)) {
     reasons.push("HAS_ALLCAPS");
   }
   if (options.personParts) {
-    return applyStrict(buildPersonEntity(detectPerson(normalized, options), raw, normalized, locale), options);
+    return applyStrict(
+      buildPersonEntity(detectPerson(normalized, options), raw, normalized, locale, reasons),
+      options
+    );
   }
-  const orgResult = detectOrganization(normalized, raw);
+  const cleanForBareCheck = stripAnnotationsForClassification(normalized);
+  const bareNormalized = cleanForBareCheck.toLowerCase().replace(/^the\s+/, "").replace(/\.$/, "");
+  if (BARE_GENERIC_TOKENS.has(bareNormalized) && tokenize(bareNormalized).length === 1) {
+    return applyStrict(buildUnknown(raw, normalized, locale, reasons, guessType(normalized)), options);
+  }
+  const orgResult = detectOrganization(normalized, locale);
   if (orgResult.isOrg) {
-    const entity = buildOrganizationEntity(orgResult, raw, normalized, locale);
+    const entity = buildOrganizationEntity(orgResult, raw, normalized, locale, reasons);
     return applyStrict(entity, options);
   }
-  const compoundResult = detectCompound(normalized);
+  const compoundResult = detectCompound(normalized, options);
   if (compoundResult.isCompound) {
-    const entity = buildCompoundEntity(compoundResult, raw, normalized, locale);
+    const entity = buildCompoundEntity(compoundResult, raw, normalized, options, reasons);
     return applyStrict(entity, options);
   }
-  const familyResult = detectFamily(normalized);
+  if (compoundResult.isNonPersonGroup) {
+    return applyStrict(buildUnknown(raw, normalized, locale, reasons, "organization"), options);
+  }
+  const familyResult = detectFamily(normalized, locale);
   if (familyResult.isFamily) {
-    const entity = buildFamilyEntity(familyResult, raw, normalized, locale);
+    const entity = buildFamilyEntity(familyResult, raw, normalized, locale, reasons);
     return applyStrict(entity, options);
   }
-  const personResult = detectPerson(normalized, options);
+  if (startsWithThe(cleanForBareCheck)) {
+    const prefixProbe = {};
+    extractPrefixes(tokenize(cleanForBareCheck), prefixProbe, locale);
+    if (!prefixProbe.prefix) {
+      return applyStrict(buildUnknown(raw, normalized, locale, reasons), options);
+    }
+  }
+  const careOfStripped = stripCareOfClause(normalized);
+  const personInput = careOfStripped.careOf ? careOfStripped.main : normalized;
+  const personResult = detectPerson(personInput, options);
   if (personResult.isPerson) {
-    const entity = buildPersonEntity(personResult, raw, normalized, locale);
+    const personExtraReasons = careOfStripped.careOf ? [...reasons, "ORG_CARE_OF"] : reasons;
+    const entity = buildPersonEntity(personResult, raw, normalized, locale, personExtraReasons);
     return applyStrict(entity, options);
   }
   return applyStrict(buildUnknown(raw, normalized, locale, reasons, guessType(normalized)), options);
 }
 function guessType(text) {
-  if (text.length < 20 && /^[A-Z][a-z]+(\s+[A-Z][a-z]+)*$/.test(text)) {
-    return "person";
-  }
-  if (/\b(corp|company|group|holdings|services|consulting)\b/i.test(text)) {
+  if (/\b(corp|company|group|holdings|services|consulting|trust|bank|foundation)\b/i.test(text)) {
     return "organization";
+  }
+  if (/\b(family|household|famille|familia)\b/i.test(text)) {
+    return "family";
+  }
+  if (text.length < 20 && /^[\p{Lu}][\p{Ll}]+(\s+[\p{Lu}][\p{Ll}]+)*$/u.test(text)) {
+    return "person";
   }
   return void 0;
 }
@@ -2810,114 +3815,42 @@ function isRejected(entity) {
 function parseName(input, options) {
   return classifyName(input, options);
 }
-function parsePersonName(fullName) {
-  if (!fullName || typeof fullName !== "string") {
+function parsePersonName(fullName, options) {
+  if (!fullName || typeof fullName !== "string" || !fullName.trim()) {
     throw new Error("Invalid name: expected non-empty string");
   }
-  const classified = classifyName(fullName, { strictKind: "person" });
-  if (isPerson(classified) && classified.reversed) {
-    const legacy = entityToLegacy(classified);
-    if (legacy) {
-      return legacy;
-    }
+  let normalized = normalizeInput(fullName);
+  const angleBracketResult = extractAngleBrackets(normalized);
+  if (angleBracketResult && hasAtSymbol(angleBracketResult.bracket) && angleBracketResult.display) {
+    normalized = angleBracketResult.display;
   }
-  let text = isPerson(classified) ? classified.meta.normalized : normalizeInput(fullName);
-  const result = {};
-  text = extractNickname(text, result);
-  text = extractSuffixes(text, result);
-  let parts = text.split(/\s+/);
-  parts = extractPrefixes(parts, result);
-  assignNameParts(parts, result);
-  if (!result.first && !result.last) {
+  const locale = options?.locale ?? "en";
+  const detected = detectPerson(normalized, options);
+  if (!detected.isPerson || !detected.entity || !detected.entity.given && !detected.entity.family) {
     throw new Error("Invalid name: no name parts found after parsing");
   }
-  finalizeParsedName(result);
-  return result;
+  const entity = buildPersonEntity(detected, fullName, normalized, locale);
+  return personToLegacyInternal(entity, false);
 }
-function finalizeParsedName(result) {
-  result.prefixTokens = buildAffixTokens(result.prefix, "prefix");
-  result.suffixTokens = buildAffixTokens(result.suffix, "suffix");
-  deriveFamilyParticle(result);
+function finalizeParsedName(result, locale = "en") {
+  result.prefixTokens = buildAffixTokens(result.prefix, "prefix", locale);
+  result.suffixTokens = buildAffixTokens(result.suffix, "suffix", locale);
+  deriveFamilyParticle(result, locale);
   derivePreferredGiven(result);
   deriveSortHelpers(result);
   return result;
 }
-function assignNameParts(parts, result) {
-  if (parts.length === 0)
-    return;
-  if (parts.length === 1) {
-    result.first = parts[0];
-    return;
-  }
-  let surnameStartIndex = parts.length - 1;
-  for (let i = parts.length - 2; i >= 0; i--) {
-    const word = parts[i];
-    if (isParticle(word)) {
-      surnameStartIndex = i;
-      continue;
-    }
-    if (isCommonSurname(word) && !isCommonFirstName(word) && i > 0) {
-      surnameStartIndex = i;
-      continue;
-    }
-    break;
-  }
-  if (surnameStartIndex === 0) {
-    result.last = parts.join(" ");
-  } else {
-    result.first = parts[0];
-    if (surnameStartIndex > 1) {
-      result.middle = parts.slice(1, surnameStartIndex).join(" ");
-    }
-    result.last = parts.slice(surnameStartIndex).join(" ");
-  }
-}
-var FAMILY_PARTICLE_PHRASES = [
-  // multi-word (check first)
-  "de la",
-  "de los",
-  "de las",
-  "van der",
-  "van den",
-  "van de",
-  // single-word
-  "de",
-  "del",
-  "da",
-  "dos",
-  "di",
-  "van",
-  "von",
-  "al",
-  "el",
-  "bin",
-  "ibn"
-];
-function deriveFamilyParticle(result) {
+function deriveFamilyParticle(result, locale = "en") {
   const last = result.last?.trim();
   if (!last)
     return;
   const words = last.split(/\s+/).filter(Boolean);
-  if (words.length < 2)
+  const matched = matchLeadingFamilyParticle(words, locale);
+  if (!matched)
     return;
-  const lowerWords = words.map((w) => w.toLowerCase());
-  const candidates = [...FAMILY_PARTICLE_PHRASES].sort((a, b) => b.split(" ").length - a.split(" ").length);
-  for (const phrase of candidates) {
-    const pWords = phrase.split(" ");
-    if (pWords.length >= words.length)
-      continue;
-    const matches = pWords.every((pw, idx) => lowerWords[idx] === pw);
-    if (!matches)
-      continue;
-    const particleOriginal = words.slice(0, pWords.length).join(" ");
-    const remainderWords = words.slice(pWords.length);
-    if (remainderWords.length === 0)
-      return;
-    result.familyParticle = particleOriginal;
-    result.familyParts = remainderWords;
-    result.familyParticleBehavior = "localeDefault";
-    return;
-  }
+  result.familyParticle = matched.particle;
+  result.familyParts = matched.remainder;
+  result.familyParticleBehavior = "localeDefault";
 }
 function derivePreferredGiven(result) {
   if (result.preferredGiven)
@@ -2925,7 +3858,7 @@ function derivePreferredGiven(result) {
   const nick = result.nickname?.trim();
   if (!nick)
     return;
-  result.preferredGiven = nick.replace(/^[\"'\(\[]+/, "").replace(/[\"'\)\]]+$/, "").trim() || void 0;
+  result.preferredGiven = nick.replace(/^["'(\[]+/, "").replace(/["')\]]+$/, "").trim() || void 0;
 }
 function deriveSortHelpers(result) {
   const last = result.last?.trim();
@@ -2948,20 +3881,16 @@ function deriveSortHelpers(result) {
   const key = display.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
   result.sort = { display, key };
 }
-function getFirstName(fullName) {
-  return parsePersonName(fullName).first;
+function getFirstName(fullName, options) {
+  return parsePersonName(fullName, options).first;
 }
-function getLastName(fullName) {
-  return parsePersonName(fullName).last;
+function getLastName(fullName, options) {
+  return parsePersonName(fullName, options).last;
 }
-function getNickname(fullName) {
-  return parsePersonName(fullName).nickname;
+function getNickname(fullName, options) {
+  return parsePersonName(fullName, options).nickname;
 }
-function entityToLegacy(entity) {
-  if (entity.kind !== "person") {
-    return null;
-  }
-  const person = entity;
+function personToLegacyInternal(person, preserveAmbiguity) {
   const result = {};
   if (person.honorific)
     result.prefix = person.honorific;
@@ -2987,10 +3916,16 @@ function entityToLegacy(entity) {
     result.nickname = person.nickname;
   if (person.tokens)
     result.tokens = person.tokens;
-  if (person.meta.warningCodes?.includes("AMBIGUOUS_MIDDLE_OR_FAMILY")) {
+  if (preserveAmbiguity && person.meta.warningCodes?.includes("AMBIGUOUS_MIDDLE_OR_FAMILY")) {
     result.ambiguousMiddleOrFamily = true;
   }
-  return finalizeParsedName(result);
+  return finalizeParsedName(result, person.meta.locale ?? "en");
+}
+function entityToLegacy(entity) {
+  if (entity.kind !== "person") {
+    return null;
+  }
+  return personToLegacyInternal(entity, true);
 }
 
 // src/email-extractor.ts
@@ -2999,8 +3934,20 @@ var CANDIDATE_RE = /"(?:[^"\\\r\n]|\\[^\r\n])+"@[^\s<>()[\]]+|[^\s<>()[\]]+@[^\s
 function isMailbox(address) {
   if (!MAILBOX_RE.test(address))
     return false;
-  const domain = address.slice(address.lastIndexOf("@") + 1);
-  return domain.length <= 253 && domain.split(".").every((label) => label.length <= 63);
+  const atIdx = address.lastIndexOf("@");
+  const local = address.slice(0, atIdx);
+  const domain = address.slice(atIdx + 1);
+  if (local.length === 0 || local.length > 64)
+    return false;
+  if (domain.length > 253)
+    return false;
+  const labels = domain.split(".");
+  if (!labels.every((label) => label.length <= 63))
+    return false;
+  const tld = labels[labels.length - 1];
+  if (!/\p{L}/u.test(tld))
+    return false;
+  return true;
 }
 function unquoteDisplay(display) {
   const result = display.trim();
@@ -3049,6 +3996,10 @@ function extractEmail(text) {
   const paren = trimmed.match(/^([^(]+)\s*\(([^)]+)\)\s*$/);
   if (paren && paren[1].includes("@"))
     return fromAddress(paren[2], paren[1].trim());
+  const trailingEmailParen = trimmed.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (trailingEmailParen && !trailingEmailParen[1].includes("@") && trailingEmailParen[2].includes("@")) {
+    return fromAddress(trailingEmailParen[1], trailingEmailParen[2].trim());
+  }
   const candidates = [...trimmed.matchAll(CANDIDATE_RE)];
   if (candidates.length !== 1)
     return null;
@@ -3063,76 +4014,96 @@ function hasEmail(text) {
 }
 
 // src/list-parser.ts
-function splitRecipients(input, protectedAt) {
+var HEADER_PREFIX_RE = /^(To|Cc|Bcc|From):\s*/i;
+function isInsideMailtoQuery(segmentBefore) {
+  const trimmed = segmentBefore.trim();
+  return /^mailto:[^\s?]+\?/i.test(trimmed);
+}
+function splitRecipients(input, protectedAt, locale) {
   const results = [];
   let start = 0;
   for (let i = 0; i < input.length; i++) {
     if (protectedAt[i])
       continue;
     const char = input[i];
-    if (char === ";" || char === "\n" || char === "," && !isReversedNameComma(input.slice(start, i), input.slice(i + 1))) {
+    if (char === "\r") {
+      results.push(input.slice(start, i));
+      if (input[i + 1] === "\n")
+        i++;
+      start = i + 1;
+      continue;
+    }
+    if (char === "\n") {
       results.push(input.slice(start, i));
       start = i + 1;
+      continue;
+    }
+    const before = input.slice(start, i);
+    const after = input.slice(i + 1);
+    if (char === ";") {
+      const nextSemiChunk = after.split(/[;\r\n]/)[0];
+      if (isInsideMailtoQuery(before) && !/^\s/.test(after) && !hasEmail(nextSemiChunk)) {
+        continue;
+      }
+      results.push(before);
+      start = i + 1;
+      continue;
+    }
+    if (char === ",") {
+      const nextCommaChunk = after.split(/[,;\r\n]/)[0];
+      if (isInsideMailtoQuery(before) && !hasEmail(nextCommaChunk))
+        continue;
+      if (!isReversedNameComma(before, after, locale)) {
+        results.push(before);
+        start = i + 1;
+      }
     }
   }
   results.push(input.slice(start));
-  return results.map((r) => r.trim().replace(/^(To|Cc|Bcc|From):\s*/i, "").trim()).filter(Boolean);
+  return results.map((r) => r.trim().replace(HEADER_PREFIX_RE, "").trim()).filter(Boolean);
 }
-var SUFFIX_PATTERN = /^(Jr\.?|Sr\.?|II|III|IV|V|VI|VII|VIII|Esq\.?|Ph\.?D\.?|M\.?D\.?|D\.?D\.?S\.?|D\.?O\.?|R\.?N\.?|CPA|MBA|JD|LLD|DDS|DO|RN)$/i;
-function isReversedNameComma(before, after) {
-  const beforeTrimmed = before.trim();
+function isReversedNameComma(before, after, locale = "en") {
+  const beforeClean = before.trim().replace(HEADER_PREFIX_RE, "").trim();
   const afterTrimmed = after.trim();
-  if (!beforeTrimmed)
+  if (!beforeClean || !afterTrimmed)
     return false;
-  if (hasEmail(beforeTrimmed))
+  if (hasEmail(beforeClean))
     return false;
-  const beforeTokens = beforeTrimmed.split(/[\s,]+/).filter(Boolean);
-  if (hasEmail(afterTrimmed.split(/[,;\r\n]/)[0])) {
-    return false;
-  }
   const exactNextChunk = afterTrimmed.split(/[,;\r\n]/)[0].trim();
-  if (beforeTokens.length > 0 && matchLegalForm(exactNextChunk)) {
-    return true;
-  }
-  const afterTokens = afterTrimmed.split(/[\s,;\r\n]+/).filter(Boolean);
-  const firstAfter = extractPrefixes([...afterTokens], {})[0];
-  if (!firstAfter)
+  if (hasEmail(exactNextChunk)) {
     return false;
-  if (SUFFIX_PATTERN.test(firstAfter)) {
+  }
+  if (matchLegalForm(exactNextChunk)) {
     return true;
   }
-  if (beforeTokens.length <= 3) {
-    const lastBeforeToken = beforeTokens[beforeTokens.length - 1];
-    if (lastBeforeToken && matchLegalForm(lastBeforeToken)) {
-      return false;
-    }
-    if (isNameLikeToken(firstAfter)) {
-      if (beforeTokens.length >= 2 && afterTokens.length >= 2) {
-        const firstBeforeToken = beforeTokens[0];
-        if (isCommonFirstName(firstBeforeToken) && isCommonFirstName(firstAfter)) {
-          return false;
-        }
-        if (isNameLikeToken(firstBeforeToken) && isNameLikeToken(beforeTokens[1]) && isNameLikeToken(firstAfter) && isNameLikeToken(afterTokens[1])) {
-          if (isCommonFirstName(firstBeforeToken) || isCommonFirstName(firstAfter)) {
-            return false;
-          }
-        }
-      }
-      const commaIdx = afterTrimmed.indexOf(",");
-      if (commaIdx > 0 && commaIdx < 30) {
-        const afterComma = afterTrimmed.slice(commaIdx + 1).trim();
-        const nextWord = afterComma.split(/[\s,;\r\n]+/)[0];
-        if (nextWord && SUFFIX_PATTERN.test(nextWord)) {
-          return true;
-        }
-        const betweenCommas = afterTrimmed.slice(0, commaIdx).trim();
-        const namePattern = /^[A-Z][a-z]+(\s+[A-Z]\.?)?$/;
-        if (namePattern.test(betweenCommas)) {
-          return true;
-        }
-      }
-      return true;
-    }
+  const beforeTokens = beforeClean.split(/[\s,]+/).filter(Boolean);
+  if (beforeTokens.length === 0)
+    return false;
+  const lastBeforeToken = beforeTokens[beforeTokens.length - 1];
+  if (lastBeforeToken && matchLegalForm(lastBeforeToken)) {
+    return false;
+  }
+  const nextWords = exactNextChunk.split(/\s+/).filter(Boolean);
+  const firstNextWord = nextWords[0];
+  if (firstNextWord && (looksLikeKnownOrHeuristicSuffix(firstNextWord, locale) || looksLikeKnownOrHeuristicSuffix(exactNextChunk, locale) || looksLikeUnknownPostNominalChunk(exactNextChunk))) {
+    return true;
+  }
+  if (beforeClean.includes(",")) {
+    return false;
+  }
+  const afterTokens = exactNextChunk.split(/\s+/).filter(Boolean);
+  const firstAfter = extractPrefixes([...afterTokens], {}, locale)[0];
+  if (!firstAfter || !isNameLikeToken(firstAfter)) {
+    return false;
+  }
+  if (beforeTokens.length === 1) {
+    return true;
+  }
+  if (beforeTokens.length <= 3 && (isParticle(beforeTokens[0]) && beforeTokens[0] === beforeTokens[0].toLowerCase() || isMultiWordParticle(beforeTokens) !== null)) {
+    return true;
+  }
+  if (beforeTokens.length === 2 && afterTokens.length === 1 && !beforeTokens[0].includes(".") && !isCommonFirstName(beforeTokens[0])) {
+    return true;
   }
   return false;
 }
@@ -3142,15 +4113,19 @@ function parseNameList(input, options = {}) {
   }
   const { protectedAt, warnings } = scanDelimiters(input);
   if (warnings.length) {
-    return [{ raw: input, meta: {
-      confidence: 0,
-      reasons: [],
-      warnings: warnings.map((w) => w.message),
-      warningCodes: ["MALFORMED_RECIPIENT"],
-      warningDetails: warnings
-    } }];
+    return [{
+      raw: input,
+      meta: {
+        confidence: 0,
+        reasons: [],
+        warnings: warnings.map((w) => w.message),
+        warningCodes: ["MALFORMED_RECIPIENT"],
+        warningDetails: warnings
+      }
+    }];
   }
-  const recipients = splitRecipients(input, protectedAt);
+  const locale = options.locale ?? "en";
+  const recipients = splitRecipients(input, protectedAt, locale);
   const results = [];
   for (const recipientRaw of recipients) {
     const reasons = [];
@@ -3168,7 +4143,7 @@ function parseNameList(input, options = {}) {
           meta: {
             confidence: entity.meta.confidence,
             confidenceDetail: entity.meta.confidenceDetail,
-            reasons: [...reasons, ...entity.meta.reasons],
+            reasons: Array.from(/* @__PURE__ */ new Set([...reasons, ...entity.meta.reasons])),
             warnings: entity.meta.warnings,
             warningCodes: entity.meta.warningCodes,
             warningDetails: entity.meta.warningDetails
@@ -3217,8 +4192,6 @@ var DEFAULTS = {
   typography: "plain",
   noBreak: "none",
   join: "none",
-  conjunction: "and",
-  oxfordComma: true,
   shareLastName: "whenSame",
   sharePrefix: "auto",
   shareSuffix: "auto",
@@ -3250,16 +4223,19 @@ function getSpaceTokens() {
 function escapeForHtml(value) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
-function resolveOptions(options) {
+function resolveOptions(options, fallbackLocale) {
   const preset = options?.preset ?? DEFAULTS.preset;
   const base = PRESET_DEFAULTS[preset];
+  const profile = getLocaleProfile(options?.locale ?? fallbackLocale);
   return {
     preset,
+    locale: profile.language,
     typography: options?.typography ?? DEFAULTS.typography,
     noBreak: options?.noBreak ?? DEFAULTS.noBreak,
     join: options?.join ?? DEFAULTS.join,
-    conjunction: options?.conjunction ?? DEFAULTS.conjunction,
-    oxfordComma: options?.oxfordComma ?? DEFAULTS.oxfordComma,
+    conjunction: options?.conjunction ?? profile.conjunction,
+    explicitConjunction: options?.conjunction !== void 0,
+    oxfordComma: options?.oxfordComma ?? profile.oxfordComma,
     shareLastName: options?.shareLastName ?? DEFAULTS.shareLastName,
     sharePrefix: options?.sharePrefix ?? DEFAULTS.sharePrefix,
     shareSuffix: options?.shareSuffix ?? DEFAULTS.shareSuffix,
@@ -3307,9 +4283,7 @@ function resolvePrefix(parsed, prefixMode, o) {
   const prefix = parsed.prefix ? normalizeCollapseSpaces(parsed.prefix) : void 0;
   if (!prefix)
     return void 0;
-  if (prefixMode === "include")
-    return prefix;
-  return prefix;
+  return applyCapitalization(applyPunctuation(applyApostrophes(prefix, o.apostrophes), o.punctuation), o.capitalization).trim() || void 0;
 }
 function resolveLast(parsed) {
   if (parsed.last == null)
@@ -3321,13 +4295,12 @@ function resolveSuffix(parsed, suffixMode, o) {
   const suffix = parsed.suffix ? normalizeCollapseSpaces(parsed.suffix) : void 0;
   if (suffixMode === "omit")
     return void 0;
-  if (suffixMode === "include") {
-    return renderAffixTokens(parsed.suffixTokens, "suffix", o) ?? suffix;
-  }
   if (parsed.suffixTokens && parsed.suffixTokens.length > 0) {
     return renderAffixTokens(parsed.suffixTokens, "suffix", o) ?? suffix;
   }
-  return suffix;
+  if (!suffix)
+    return void 0;
+  return applyCapitalization(applyPunctuation(applyApostrophes(suffix, o.apostrophes), o.punctuation), o.capitalization).trim() || void 0;
 }
 function applyPunctuation(value, mode) {
   if (mode === "strip")
@@ -3349,17 +4322,15 @@ function applyCapitalization(value, mode) {
 function renderAffixTokens(tokens, ctx, o) {
   if (!tokens || tokens.length === 0)
     return void 0;
-  const t = getSpaceTokens();
+  const sp = getSpaceTokens();
   const form = ctx === "prefix" ? o.prefixForm : o.suffixForm;
-  const rendered = tokens.map((t2) => {
-    if (o.capitalization === "preserve" || o.punctuation === "preserve" || o.apostrophes === "preserve") {
-      return String(t2.value ?? "").trim();
-    }
-    let base = String(t2.value ?? "").trim();
-    if (form !== "asInput") {
-      const canonical = form === "long" ? t2.canonicalLong : t2.canonicalShort;
-      if (canonical)
-        base = canonical;
+  const anyPreserve = o.capitalization === "preserve" || o.punctuation === "preserve" || o.apostrophes === "preserve";
+  const rendered = tokens.map((tok) => {
+    let base = String(tok.value ?? "").trim();
+    if (form === "long" && tok.canonicalLong) {
+      base = tok.canonicalLong;
+    } else if (form === "short" && tok.canonicalShort && !anyPreserve) {
+      base = tok.canonicalShort;
     }
     base = applyApostrophes(base, o.apostrophes);
     base = applyPunctuation(base, o.punctuation);
@@ -3369,10 +4340,11 @@ function renderAffixTokens(tokens, ctx, o) {
   if (rendered.length === 0)
     return void 0;
   if (ctx === "suffix") {
-    const commaSep = "," + boundarySpace("commaSpace", o, t);
+    const commaSep = "," + boundarySpace("commaSpace", o, sp);
     return rendered.join(commaSep);
   }
-  return rendered.join(" ");
+  const prefixSep = boundarySpace("prefixToNext", o, sp);
+  return rendered.map((part) => part.replace(/ /g, prefixSep)).join(prefixSep);
 }
 function boundarySpace(boundary, o, t) {
   const noBreak = o.noBreak;
@@ -3462,6 +4434,30 @@ function renderGivenPlusMiddle(parsed, o, t) {
   }
   return { givenLikeText, finalGivenToken };
 }
+function applyParticleFiling(lastText, parsed, o) {
+  if (!lastText || o.particleFiling !== "ignoreLeading") {
+    return { filedLast: lastText };
+  }
+  const profile = getLocaleProfile(o.locale);
+  if (parsed.familyParticle && parsed.familyParts && parsed.familyParts.length > 0) {
+    const particleLower = parsed.familyParticle.toLowerCase();
+    if (profile.retainedFilingParticles?.has(particleLower)) {
+      return { filedLast: lastText };
+    }
+    return {
+      filedLast: parsed.familyParts.join(" "),
+      trailingParticle: parsed.familyParticle
+    };
+  }
+  const matched = matchLeadingFamilyParticle(lastText.split(/\s+/).filter(Boolean), o.locale);
+  if (matched && matched.shouldIgnoreInFiling) {
+    return {
+      filedLast: matched.remainder.join(" "),
+      trailingParticle: matched.particle
+    };
+  }
+  return { filedLast: lastText };
+}
 function renderSingle(parsed, o) {
   const t = getSpaceTokens();
   const prefixText = resolvePrefix(parsed, o.prefix, o);
@@ -3474,8 +4470,11 @@ function renderSingle(parsed, o) {
       pieces.push(prefixText);
     if (lastText)
       pieces.push(lastText);
-    else if (parsed.first || parsed.nickname)
-      pieces.push(parsed.first || parsed.nickname);
+    else {
+      const fallbackGiven = resolveGiven(parsed, o.prefer);
+      if (fallbackGiven)
+        pieces.push(fallbackGiven);
+    }
     let base2 = "";
     if (pieces.length === 0)
       base2 = "";
@@ -3502,9 +4501,10 @@ function renderSingle(parsed, o) {
     return { prefixText: void 0, givenText: normalizedOnlyGiven, lastText, suffixText, fullText: normalizedOnlyGiven };
   }
   if (o.order === "family-given") {
-    if (o.particleFiling === "ignoreLeading" && parsed.familyParticle && parsed.familyParts && parsed.familyParts.length > 0) {
-      lastText = parsed.familyParts.join(" ");
-      givenLikeText = givenLikeText ? `${givenLikeText}${boundarySpace("space", o, t)}${parsed.familyParticle}` : parsed.familyParticle;
+    const filed = applyParticleFiling(lastText, parsed, o);
+    lastText = filed.filedLast;
+    if (filed.trailingParticle) {
+      givenLikeText = givenLikeText ? `${givenLikeText}${boundarySpace("space", o, t)}${filed.trailingParticle}` : filed.trailingParticle;
     }
     const pieces = [];
     if (lastText)
@@ -3532,16 +4532,6 @@ function renderSingle(parsed, o) {
       fullText: base2
     };
   }
-  const parts = [];
-  if (prefixText) {
-    parts.push(prefixText);
-  }
-  if (givenLikeText) {
-    parts.push(givenLikeText);
-  }
-  if (lastText) {
-    parts.push(lastText);
-  }
   let base = "";
   const emitted = [];
   if (prefixText)
@@ -3562,6 +4552,8 @@ function renderSingle(parsed, o) {
       }
     } else if (givenLikeText && lastText) {
       base = givenLikeText + boundarySpace("givenToLast", o, t) + lastText;
+    } else if (prefixText && lastText) {
+      base = prefixText + boundarySpace("prefixToNext", o, t) + lastText;
     } else {
       base = emitted.join(boundarySpace("space", o, t));
     }
@@ -3609,7 +4601,7 @@ function joinCouple(a, b, o) {
   const sameLast = aLastKey != null && aLastKey === bLastKey;
   const samePrefix = aPrefixKey != null && aPrefixKey === bPrefixKey;
   const sameSuffix = aSuffixKey != null && aSuffixKey === bSuffixKey;
-  if (o.order !== "given-family" || o.preset === "firstOnly" || o.preset === "preferredFirst") {
+  if (o.order === "family-given" || o.preset === "firstOnly" || o.preset === "preferredFirst") {
     return `${a.fullText} ${o.conjunction} ${b.fullText}`;
   }
   const shareLast = shouldShare(o.shareLastName, sameLast);
@@ -3654,23 +4646,23 @@ function personEntityToLegacy(entity) {
 }
 function formatOrganization(org, o) {
   const t = getSpaceTokens();
-  const fullName = org.meta.raw.trim();
+  const fullName = org.meta.normalized.trim() || org.meta.raw.trim();
   const baseName = org.baseName;
   const legalSuffix = org.legalSuffixRaw;
   switch (o.preset) {
     case "informal":
     case "firstOnly":
     case "preferredFirst":
-      return baseName;
     case "formalShort":
+    case "initialed":
       return baseName;
     case "alphabetical":
+    case "indexName":
+    case "library":
       if (legalSuffix) {
         const trimmed = legalSuffix.replace(/^[,\s]+/, "");
         return `${baseName},${boundarySpace("commaSpace", o, t)}${trimmed}`;
       }
-      return baseName;
-    case "initialed":
       return baseName;
     case "display":
     case "preferredDisplay":
@@ -3685,21 +4677,29 @@ function formatFamily(family, o) {
   const article = family.article;
   const familyWord = family.familyWord;
   const style = family.style;
+  const isLeadingWord = familyWord === "Famille" || familyWord === "Familia";
   switch (o.preset) {
     case "informal":
     case "firstOnly":
     case "preferredFirst":
       if (style === "pluralSurname") {
-        return `The${boundarySpace("prefixToNext", o, t)}${familyName}`;
+        const art = article || "The";
+        return `${art}${boundarySpace("prefixToNext", o, t)}${familyName}`;
       }
       return familyName;
     case "formalShort":
       if (style === "pluralSurname") {
-        return `The${boundarySpace("prefixToNext", o, t)}${familyName}`;
+        const art = article || "The";
+        return `${art}${boundarySpace("prefixToNext", o, t)}${familyName}`;
+      }
+      if (isLeadingWord) {
+        return `${familyWord}${boundarySpace("prefixToNext", o, t)}${familyName}`;
       }
       return `${familyName}${boundarySpace("givenToLast", o, t)}${familyWord || "Family"}`;
     case "alphabetical":
-      if (familyWord) {
+    case "indexName":
+    case "library":
+      if (familyWord && !isLeadingWord) {
         return `${familyName}${boundarySpace("givenToLast", o, t)}${familyWord}`;
       }
       return familyName;
@@ -3709,6 +4709,12 @@ function formatFamily(family, o) {
     case "preferredDisplay":
     case "formalFull":
     default:
+      if (isLeadingWord) {
+        if (article) {
+          return `${article}${boundarySpace("prefixToNext", o, t)}${familyWord}${boundarySpace("givenToLast", o, t)}${familyName}`;
+        }
+        return `${familyWord}${boundarySpace("prefixToNext", o, t)}${familyName}`;
+      }
       if (article && familyWord) {
         return `${article}${boundarySpace("prefixToNext", o, t)}${familyName}${boundarySpace("givenToLast", o, t)}${familyWord}`;
       }
@@ -3723,17 +4729,27 @@ function formatFamily(family, o) {
 }
 function formatCompound(compound, o) {
   const t = getSpaceTokens();
-  const connector = compound.connector === "&" ? "&" : compound.connector === "+" ? "+" : compound.connector === "et" ? "et" : "and";
+  const compoundConnector = compound.connector === "&" ? "&" : compound.connector === "+" ? "+" : compound.connector === "et" ? "et" : compound.connector === "y" ? "y" : compound.connector === "e" ? "e" : "and";
+  const connector = o.explicitConjunction ? o.conjunction : compoundConnector;
   const firstOnly = o.preset === "firstOnly" || o.preset === "preferredFirst";
   const familyKey = normalizeCompareKey(compound.sharedFamily);
   const canShare = !firstOnly && o.shareLastName !== "never" && familyKey && compound.members.every((member) => member.kind === "person" && normalizeCompareKey(member.family) === familyKey && !resolveSuffix(personEntityToLegacy(member), o.suffix, o));
   const sharedFamily = canShare ? compound.sharedFamily : void 0;
+  const formalShortMixedPrefixes = o.preset === "formalShort" && Boolean(sharedFamily) && compound.members.some((m) => m.kind === "person" && Boolean(resolvePrefix(personEntityToLegacy(m), o.prefix, o))) && compound.members.some((m) => m.kind === "person" && !resolvePrefix(personEntityToLegacy(m), o.prefix, o));
   const formattedMembers = compound.members.map((member) => {
     if (member.kind === "person") {
       const parsed = personEntityToLegacy(member);
       if (sharedFamily) {
-        if (o.preset === "formalShort")
+        if (o.preset === "formalShort") {
+          if (formalShortMixedPrefixes) {
+            const p = resolvePrefix(parsed, o.prefix, o);
+            const g = resolveGiven(parsed, o.prefer);
+            if (p && g)
+              return `${p}${boundarySpace("prefixToNext", o, t)}${g}`;
+            return p || g || "";
+          }
           return resolvePrefix(parsed, o.prefix, o) || "";
+        }
         return renderSingle({ ...parsed, last: void 0, familyParts: void 0, familyParticle: void 0 }, o).fullText;
       }
       return renderSingle(parsed, o).fullText;
@@ -3745,16 +4761,22 @@ function formatCompound(compound, o) {
     if (!joined)
       return sharedFamily;
     if (o.order === "family-given" && o.preset !== "formalShort") {
+      if (o.particleFiling === "ignoreLeading") {
+        const matched = matchLeadingFamilyParticle(sharedFamily.split(/\s+/).filter(Boolean), o.locale);
+        if (matched && matched.shouldIgnoreInFiling) {
+          return `${matched.remainder.join(" ")},${boundarySpace("commaSpace", o, t)}${joined}${boundarySpace("space", o, t)}${matched.particle}`;
+        }
+      }
       return `${sharedFamily},${boundarySpace("commaSpace", o, t)}${joined}`;
     }
     return `${joined}${boundarySpace("givenToLast", o, t)}${sharedFamily}`;
   }
   return joined;
 }
-function formatUnknown(unknown, o) {
+function formatUnknown(unknown) {
   return unknown.text || unknown.meta.raw || "";
 }
-function formatRejected(rejected, o) {
+function formatRejected(rejected) {
   return rejected.meta.raw || "";
 }
 function formatEntity(entity, o) {
@@ -3769,27 +4791,28 @@ function formatEntity(entity, o) {
     case "compound":
       return formatCompound(entity, o);
     case "unknown":
-      return formatUnknown(entity, o);
+      return formatUnknown(entity);
     case "rejected":
-      return formatRejected(entity, o);
+      return formatRejected(entity);
     default:
       return entity.meta?.raw || "";
   }
 }
-function ensureParsedLegacy(input) {
+function ensureParsedLegacy(input, locale) {
   if (typeof input === "string") {
-    return parsePersonName(input);
+    return parsePersonName(input, { locale });
   }
   if (isParsedNameEntity(input)) {
     if (input.kind === "person") {
       return personEntityToLegacy(input);
     }
-    return parsePersonName(input.meta.raw);
+    return parsePersonName(input.meta.raw, { locale });
   }
   return input;
 }
 function formatNameText(input, options) {
-  const o = resolveOptions(options);
+  const inferredLocale = !Array.isArray(input) && isParsedNameEntity(input) ? input.meta.locale : void 0;
+  const o = resolveOptions(options, inferredLocale);
   if (Array.isArray(input)) {
     if (o.join === "none") {
       throw new Error('formatName: array input requires options.join !== "none"');
@@ -3799,24 +4822,63 @@ function formatNameText(input, options) {
         return formatEntity(item, o);
       }
       if (typeof item === "string") {
-        const entity = parseName(item);
+        if (!item.trim())
+          return "";
+        const entity = parseName(item, { locale: o.locale });
         if (entity.kind !== "person" && entity.kind !== "unknown") {
           return formatEntity(entity, o);
         }
+        if (entity.kind === "unknown") {
+          return formatUnknown(entity);
+        }
+        const legacy = personEntityToLegacy(entity);
+        legacy.ambiguousMiddleOrFamily = void 0;
+        return renderSingle(legacy, o).fullText;
       }
-      return renderSingle(ensureParsedLegacy(item), o).fullText;
+      return renderSingle(item, o).fullText;
     };
     if (o.join === "list" || input.length !== 2) {
-      const rendered = input.map(formatItem);
+      const rendered = input.map(formatItem).filter(Boolean);
       return joinList(rendered, o);
     }
-    if (input.some((item) => {
-      const entity = typeof item === "string" ? parseName(item) : item;
-      return isParsedNameEntity(entity) && entity.kind !== "person";
-    }))
-      return joinList(input.map(formatItem), o);
-    const parsedPeople = input.map(ensureParsedLegacy);
-    const [p1, p2] = parsedPeople;
+    const resolved = input.map((item) => {
+      if (typeof item === "string") {
+        if (!item.trim())
+          return { kind: "empty" };
+        const entity = parseName(item, { locale: o.locale });
+        return { kind: "entity", entity, fromString: true };
+      }
+      if (isParsedNameEntity(item)) {
+        return { kind: "entity", entity: item, fromString: false };
+      }
+      return { kind: "legacy", legacy: item };
+    });
+    if (resolved.some((r) => r.kind === "empty" || r.kind === "entity" && r.entity.kind !== "person")) {
+      const rendered = resolved.map((r) => {
+        if (r.kind === "empty")
+          return "";
+        if (r.kind === "legacy")
+          return renderSingle(r.legacy, o).fullText;
+        if (r.fromString && r.entity.kind === "person") {
+          const legacy = personEntityToLegacy(r.entity);
+          legacy.ambiguousMiddleOrFamily = void 0;
+          return renderSingle(legacy, o).fullText;
+        }
+        return formatEntity(r.entity, o);
+      }).filter(Boolean);
+      return joinList(rendered, o);
+    }
+    const [p1, p2] = resolved.map((r) => {
+      if (r.kind === "legacy")
+        return r.legacy;
+      if (r.kind === "entity" && r.entity.kind === "person") {
+        const legacy = personEntityToLegacy(r.entity);
+        if (r.fromString)
+          legacy.ambiguousMiddleOrFamily = void 0;
+        return legacy;
+      }
+      return ensureParsedLegacy("", o.locale);
+    });
     const r1 = renderSingle(p1, { ...o, join: "none" });
     const r2 = renderSingle(p2, { ...o, join: "none" });
     return joinCouple(r1, r2, o);
@@ -3825,13 +4887,17 @@ function formatNameText(input, options) {
     return formatEntity(input, o);
   }
   if (typeof input === "string") {
-    const entity = parseName(input);
-    if (entity.kind !== "person" && entity.kind !== "unknown") {
+    if (!input.trim())
+      return "";
+    const entity = parseName(input, { locale: o.locale });
+    if (entity.kind !== "person") {
       return formatEntity(entity, o);
     }
+    const legacy = personEntityToLegacy(entity);
+    legacy.ambiguousMiddleOrFamily = void 0;
+    return renderSingle(legacy, o).fullText;
   }
-  const parsed = ensureParsedLegacy(input);
-  return renderSingle(parsed, o).fullText;
+  return renderSingle(input, o).fullText;
 }
 function formatName(input, options) {
   let result = formatNameText(input, options);
@@ -3850,7 +4916,7 @@ function applyCapitalization2(s, mode) {
     case "upper":
       return s.toUpperCase();
     case "title":
-      return s.charAt(0).toUpperCase() + s.slice(1);
+      return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
     case "lower":
     default:
       return s.toLowerCase();
@@ -3893,19 +4959,26 @@ function fillPronounTemplateSmart(template, set) {
     const marker = `\0PRONOUN_${role}\0`;
     result = result.split(placeholder).join(marker);
   }
-  const sentenceStartRe = /(^|[.!?]\s+)(\x00PRONOUN_\w+\x00)/g;
-  result = result.replace(sentenceStartRe, (_, prefix, marker) => {
-    const roleMatch = marker.match(/PRONOUN_(\w+)/);
-    if (!roleMatch)
-      return prefix + marker;
-    const role = roleMatch[1];
+  const ABBREV_END_RE = /\b(?:dr|mr|mrs|ms|prof|rev|vs|e\.g|i\.e)\.$/i;
+  const markerRe = /\x00PRONOUN_(\w+)\x00/g;
+  result = result.replace(markerRe, (fullMatch, role, offset) => {
     const value = set[role] || "";
-    return prefix + applyCapitalization2(value, "title");
-  });
-  const remainingRe = /\x00PRONOUN_(\w+)\x00/g;
-  result = result.replace(remainingRe, (_, role) => {
-    const value = set[role] || "";
-    return applyCapitalization2(value, "lower");
+    const before = result.slice(0, offset);
+    const trimmedBefore = before.replace(/[\s"'‘“(\[]+$/, "");
+    let isSentenceStart = false;
+    if (trimmedBefore.length === 0) {
+      isSentenceStart = true;
+    } else if (/[\r\n]/.test(before.slice(trimmedBefore.length))) {
+      isSentenceStart = true;
+    } else {
+      const withoutCloseQuote = trimmedBefore.replace(/["'’”)\]]+$/, "");
+      if (/[!?]$/.test(withoutCloseQuote)) {
+        isSentenceStart = true;
+      } else if (/\.$/.test(withoutCloseQuote) && !ABBREV_END_RE.test(withoutCloseQuote)) {
+        isSentenceStart = true;
+      }
+    }
+    return applyCapitalization2(value, isSentenceStart ? "title" : "lower");
   });
   return result;
 }
@@ -3955,52 +5028,70 @@ function getPronouns(entity, options = {}) {
   if (entity.kind === "person") {
     return getPronounsForPerson(entity, options);
   }
+  if (options.explicitPronouns) {
+    return getPronounSet(options.explicitPronouns);
+  }
+  if (options.defaultOnUnknown) {
+    return getPronounSet(options.defaultOnUnknown);
+  }
   return { ...BUILT_IN_PRONOUNS["they"] };
 }
 
 // src/pronouns/extractor.ts
-var PRONOUN_SUFFIX_RE = /\s*\(([^)]+)\)\s*$/;
+var ANNOTATION_RE = /\s*(?:\(([^()]+)\)|\[([^\[\]]+)\])/g;
 function extractPronouns(nameWithPronouns) {
   if (!nameWithPronouns) {
     return { name: "" };
   }
-  const match = nameWithPronouns.match(PRONOUN_SUFFIX_RE);
-  if (!match) {
-    return { name: nameWithPronouns };
+  ANNOTATION_RE.lastIndex = 0;
+  let match;
+  while ((match = ANNOTATION_RE.exec(nameWithPronouns)) !== null) {
+    const rawSpec = (match[1] ?? match[2] ?? "").trim();
+    if (!rawSpec || !looksLikePronouns(rawSpec)) {
+      continue;
+    }
+    try {
+      const pronouns = parsePronounSpec(rawSpec);
+      const before = nameWithPronouns.slice(0, match.index);
+      const after = nameWithPronouns.slice(match.index + match[0].length);
+      const cleanedName = `${before} ${after}`.replace(/\s+/g, " ").trim();
+      return {
+        name: cleanedName,
+        pronouns,
+        rawPronounSpec: rawSpec
+      };
+    } catch {
+      continue;
+    }
   }
-  const rawSpec = match[1].trim();
-  const potentialName = nameWithPronouns.slice(0, match.index).trim();
-  if (!looksLikePronouns(rawSpec)) {
-    return { name: nameWithPronouns };
-  }
-  try {
-    const pronouns = parsePronounSpec(rawSpec);
-    return {
-      name: potentialName,
-      pronouns,
-      rawPronounSpec: rawSpec
-    };
-  } catch {
-    return { name: nameWithPronouns };
-  }
+  return { name: nameWithPronouns };
 }
 function hasPronouns(name) {
   if (!name)
     return false;
-  const match = name.match(PRONOUN_SUFFIX_RE);
-  if (!match)
-    return false;
-  return looksLikePronouns(match[1]);
+  ANNOTATION_RE.lastIndex = 0;
+  let match;
+  while ((match = ANNOTATION_RE.exec(name)) !== null) {
+    const rawSpec = (match[1] ?? match[2] ?? "").trim();
+    if (rawSpec && looksLikePronouns(rawSpec)) {
+      return true;
+    }
+  }
+  return false;
 }
 function pronounsToGenderHint(rawSpec) {
-  const set = parsePronounSpec(rawSpec || "they");
-  if (set.acceptedSets)
+  try {
+    const set = parsePronounSpec(rawSpec || "they");
+    if (set.acceptedSets)
+      return "unknown";
+    if (set.id === "he")
+      return "male";
+    if (set.id === "she")
+      return "female";
     return "unknown";
-  if (set.id === "he")
-    return "male";
-  if (set.id === "she")
-    return "female";
-  return "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 // src/gender/GenderDB.ts
@@ -4010,12 +5101,19 @@ var GenderDB = class {
    * @param buffer - ArrayBuffer containing the binary trie data
    */
   constructor(buffer) {
+    if (!buffer || buffer.byteLength < 8) {
+      throw new Error("Invalid gender data: buffer too small");
+    }
     const header = new DataView(buffer, 0, 8);
     const magic = header.getUint32(0, true);
     if (magic !== 1196311634) {
       throw new Error("Invalid gender data: bad magic number");
     }
     this.nodeCount = header.getUint32(4, true);
+    const expectedByteLength = 8 + this.nodeCount * 5;
+    if (buffer.byteLength < expectedByteLength) {
+      throw new Error("Invalid gender data: truncated buffer");
+    }
     const nodesByteSize = this.nodeCount * 4;
     this.nodes = new Uint32Array(buffer, 8, this.nodeCount);
     this.probs = new Uint8Array(buffer, 8 + nodesByteSize, this.nodeCount);
@@ -4033,9 +5131,23 @@ var GenderDB = class {
    * @returns GenderLookupResult with probability if found, or { found: false }
    */
   lookup(name) {
-    if (!name || name.length === 0) {
+    if (!name || typeof name !== "string") {
       return { found: false };
     }
+    const trimmed = name.trim();
+    if (!trimmed) {
+      return { found: false };
+    }
+    const direct = this.lookupRaw(trimmed);
+    if (direct.found)
+      return direct;
+    const ascii = stripDiacritics(trimmed);
+    if (ascii && ascii !== trimmed) {
+      return this.lookupRaw(ascii);
+    }
+    return { found: false };
+  }
+  lookupRaw(name) {
     const upper = name.toUpperCase();
     let nodeIdx = 0;
     for (let i = 0; i < upper.length; i++) {
@@ -4114,10 +5226,18 @@ var GenderDB = class {
     if (!result.found) {
       return null;
     }
+    const safeThreshold = Number.isFinite(threshold) ? Math.min(1, Math.max(0.5, threshold)) : 0.8;
     const { maleProbability } = result;
-    if (maleProbability >= threshold) {
+    if (safeThreshold === 0.5) {
+      if (maleProbability > 0.5)
+        return "male";
+      if (maleProbability < 0.5)
+        return "female";
+      return "unknown";
+    }
+    if (maleProbability >= safeThreshold) {
       return "male";
-    } else if (maleProbability <= 1 - threshold) {
+    } else if (maleProbability <= 1 - safeThreshold) {
       return "female";
     }
     return "unknown";

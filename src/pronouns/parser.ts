@@ -9,21 +9,36 @@ export function normalizeSpec(spec: string): string {
   return spec.trim().toLowerCase().replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/');
 }
 
-/** Recognize mixed subject shorthand or multiple complete subject/object pairs. */
+const MIXED_SUBJECT_IDS = new Set(['he', 'she', 'they', 'it']);
+
+/** Recognize mixed subject shorthand, mixed pairs+subjects (e.g. she/her/they, they/them/he), or multiple pairs. */
 function mixedSets(norm: string): PronounSet[] | undefined {
-  const tokens = norm.split('/');
-  let ids: string[] = [];
-  if (tokens.length > 1 && tokens.every(t => ['he', 'she', 'they', 'it'].includes(t))) {
-    ids = tokens;
-  } else if (tokens.length >= 4 && tokens.length % 2 === 0) {
-    for (let i = 0; i < tokens.length; i += 2) {
-      const pair = tokens.slice(i, i + 2).join('/');
-      if (!Object.prototype.hasOwnProperty.call(SPEC_ALIASES, pair)) return undefined;
-      ids.push(SPEC_ALIASES[pair]);
+  const tokens = norm.split('/').filter(Boolean);
+  if (tokens.length < 2) return undefined;
+
+  const ids: string[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    // Prefer consuming a 2-token subject/object pair (e.g. "she/her", "they/them", "ze/hir")
+    if (i + 1 < tokens.length) {
+      const pair = `${tokens[i]}/${tokens[i + 1]}`;
+      if (Object.prototype.hasOwnProperty.call(SPEC_ALIASES, pair)) {
+        ids.push(SPEC_ALIASES[pair]);
+        i += 2;
+        continue;
+      }
     }
+    // Otherwise allow a single standard subject pronoun ("he", "she", "they", "it")
+    if (MIXED_SUBJECT_IDS.has(tokens[i])) {
+      ids.push(tokens[i]);
+      i += 1;
+      continue;
+    }
+    return undefined;
   }
-  ids = [...new Set(ids)];
-  return ids.length > 1 ? ids.map(id => ({ ...BUILT_IN_PRONOUNS[id] })) : undefined;
+
+  const uniqueIds = [...new Set(ids)];
+  return uniqueIds.length > 1 ? uniqueIds.map(id => ({ ...BUILT_IN_PRONOUNS[id] })) : undefined;
 }
 
 /** Automatic extraction is conservative; arbitrary custom specs remain opt-in. */

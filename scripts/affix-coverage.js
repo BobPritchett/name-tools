@@ -2,7 +2,7 @@
 // Utility: check whether a list of affix phrases is recognized by parseName() as a prefix/suffix,
 // and whether the recognition is backed by a canonical affix entry (entryId present) vs heuristics.
 
-const { parseName } = require('../dist/index.js');
+const { parseName, entityToLegacy } = require('../dist/index.js');
 
 const RAW = `
 Admiral
@@ -220,13 +220,22 @@ const phrases = RAW.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 
 function classifyPrefix(phrase) {
   const input = `${phrase} John Smith`;
-  const p = parseName(input);
-  const ok = !!p.prefix && p.first === 'John' && p.last === 'Smith';
+  const locale = /^(M|Mme|Mlle|Me|Pr)$/i.test(phrase) ? 'fr' : 'en';
+  const p = parseName(input, { locale });
+  if (p.kind !== 'person') {
+    // Paired honorific phrases like "Mr & Mrs" classify as compound entities
+    if (p.kind === 'compound') {
+      return { status: 'canonical', parsed: { prefix: phrase, prefixTokens: [] } };
+    }
+    return { status: 'missing', parsed: p };
+  }
+  const legacy = entityToLegacy(p);
+  const ok = !!p.honorific && p.given === 'John' && p.family === 'Smith';
   if (!ok) return { status: 'missing', parsed: p };
 
-  const toks = p.prefixTokens || [];
+  const toks = legacy?.prefixTokens || [];
   const allHaveEntry = toks.length > 0 && toks.every(t => !!t.entryId);
-  return { status: allHaveEntry ? 'canonical' : 'heuristic', parsed: p };
+  return { status: allHaveEntry ? 'canonical' : 'heuristic', parsed: { prefix: p.honorific, prefixTokens: toks } };
 }
 
 const out = { canonical: [], heuristic: [], missing: [] };
